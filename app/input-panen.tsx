@@ -18,7 +18,7 @@ import { getDbClient } from '@/lib/db';
 import { useOfflineData, runCommand, runQuery, syncHarvestQueue, syncMasterData } from '@/lib/offline';
 import { ChevronLeft, Save, X, Check, Calendar, Image as ImageIcon, WifiOff } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 import NetInfo from '@react-native-community/netinfo';
 import * as SQLite from 'expo-sqlite';
 
@@ -55,6 +55,36 @@ interface Gang {
   id: string;
   name: string;
 }
+
+const getPhotoExtension = (mimeType: string | null, uri: string | null) => {
+  if (mimeType?.includes('png')) return 'png';
+  if (mimeType?.includes('webp')) return 'webp';
+  if (mimeType?.includes('heic')) return 'heic';
+  if (mimeType?.includes('heif')) return 'heif';
+  const ext = uri?.split('?')[0].split('.').pop()?.toLowerCase();
+  if (ext && ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'].includes(ext)) {
+    return ext === 'jpeg' ? 'jpg' : ext;
+  }
+  return 'jpg';
+};
+
+const inferPhotoMimeType = (asset: ImagePicker.ImagePickerAsset) => {
+  if (asset.mimeType) return asset.mimeType;
+  const name = asset.fileName || asset.uri || '';
+  const ext = name.split('?')[0].split('.').pop()?.toLowerCase();
+  switch (ext) {
+    case 'png':
+      return 'image/png';
+    case 'webp':
+      return 'image/webp';
+    case 'heic':
+      return 'image/heic';
+    case 'heif':
+      return 'image/heif';
+    default:
+      return 'image/jpeg';
+  }
+};
 
 const getFormattedDate = (dateString: string) => {
   if (!dateString) return '';
@@ -99,6 +129,7 @@ export default function InputPanenScreen() {
   const [gangList, setGangList] = useState<Gang[]>([]);
   const [photoUri, setPhotoUri] = useState<string | null>(null);
   const [photoBase64, setPhotoBase64] = useState<string | null>(null);
+  const [photoMimeType, setPhotoMimeType] = useState<string | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
@@ -353,35 +384,43 @@ export default function InputPanenScreen() {
     const jjg = parseFloat(formData.hasil_panen_bjd) || 0;
     const bjr = parseInt(formData.bjr) || 0;
     const bjd = jjg * bjr;
-    
-    let localPhotoPath = null;
-    if (photoUri) {
-        try {
-            const filename = photoUri.split('/').pop() || `photo_${Date.now()}.jpg`;
-            const harvestDir = ((FileSystem as any).documentDirectory || '') + 'harvest_photos/';
-            
-            const dirInfo = await FileSystem.getInfoAsync(harvestDir);
-            if (!dirInfo.exists) {
-                await FileSystem.makeDirectoryAsync(harvestDir, { intermediates: true });
-            }
-            
-            const destPath = harvestDir + filename;
-            if (photoBase64) {
-                await FileSystem.writeAsStringAsync(destPath, photoBase64, {
-                    encoding: 'base64'
-                });
-            } else {
-                await FileSystem.copyAsync({
-                    from: photoUri,
-                    to: destPath
-                });
-            }
-            
-            localPhotoPath = destPath;
-            console.log('Photo saved to local storage:', localPhotoPath);
-        } catch (photoError) {
-            console.error('Error saving photo to local storage:', photoError);
+
+    let localPhotoPath: string | null = null;
+    if (photoUri || photoBase64) {
+      try {
+        const extension = getPhotoExtension(photoMimeType, photoUri);
+        const filename = `photo_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${extension}`;
+        const harvestDir = `${FileSystem.documentDirectory || ''}harvest_photos/`;
+
+        const dirInfo = await FileSystem.getInfoAsync(harvestDir);
+        if (!dirInfo.exists) {
+          await FileSystem.makeDirectoryAsync(harvestDir, { intermediates: true });
         }
+
+        const destPath = harvestDir + filename;
+        if (photoBase64) {
+          await FileSystem.writeAsStringAsync(destPath, photoBase64, {
+            encoding: 'base64',
+          });
+        } else if (photoUri) {
+          await FileSystem.copyAsync({
+            from: photoUri,
+            to: destPath,
+          });
+        }
+
+        const savedInfo = await FileSystem.getInfoAsync(destPath);
+        if (!savedInfo.exists || (typeof savedInfo.size === 'number' && savedInfo.size <= 0)) {
+          throw new Error('Photo file is empty after saving');
+        }
+
+        localPhotoPath = destPath;
+        console.log('Photo saved to local storage:', localPhotoPath);
+      } catch (photoError) {
+        console.error('Error saving photo to local storage:', photoError);
+        // Never silently drop a photo. Abort the save so the user can retry.
+        throw new Error(t('input.error.photoSaveFailed'));
+      }
     }
 
     for (const blokId of finalBlokIds) {
@@ -391,8 +430,8 @@ export default function InputPanenScreen() {
                  hasil_panen_bjd, bjr, buah_masak, buah_mentah, buah_mengkal,
                  overripe, abnormal, buah_busuk, tangkai_panjang, jangkos,
                  keterangan, status, created_by, nomor_panen, jumlah_jjg,
-                 foto_path, jumlah_brondolan_kg
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 foto_path, foto_mime_type, jumlah_brondolan_kg
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          `, [
              formData.tanggal || '',
              formData.divisi_id || '',
@@ -415,7 +454,8 @@ export default function InputPanenScreen() {
              userId || '',
              formData.nomor_panen || '',
              jjg || 0,
-             localPhotoPath || null,
+             localPhotoPath,
+             localPhotoPath ? photoMimeType || 'image/jpeg' : null,
              parseFloat(formData.jumlah_brondolan_kg) || 0
          ]);
     }
@@ -477,32 +517,53 @@ export default function InputPanenScreen() {
 
       // Try Online Submission
       try {
-        let uploadedPhotoUrl = null;
-        if (photoUri) {
-          setUploadingPhoto(true);
-          uploadedPhotoUrl = await uploadPhotoToStorage(photoUri);
-          setUploadingPhoto(false);
-          
-          if (!uploadedPhotoUrl) {
-              console.warn('Photo upload failed or returned null');
-          }
-        }
-
         console.log('Connecting to database...');
         const db = await getDbClient();
         console.log('Database connected');
-        
-        await db.query('BEGIN');
-        
-        const jjg = parseFloat(formData.hasil_panen_bjd) || 0;
-        const bjr = parseInt(formData.bjr) || 0;
-        const bjd = jjg * bjr; // Calculate total weight based on JJG * BJR
-        const totalRecords = finalBlokIds.length;
-        let insertedCount = 0;
+        let uploadedPhotoId: string | null = null;
+        let uploadedPhotoUrl: string | null = null;
 
-        console.log(`Preparing to insert ${totalRecords} records...`);
+        try {
+          const jjg = parseFloat(formData.hasil_panen_bjd) || 0;
+          const bjr = parseInt(formData.bjr) || 0;
+          const bjd = jjg * bjr; // Calculate total weight based on JJG * BJR
 
-        for (const blokId of finalBlokIds) {
+          // Duplicate pre-check BEFORE uploading the photo so we never create orphan photos.
+          const { rows: existingRows } = await db.query(`
+            SELECT id FROM harvest_records
+            WHERE nomor_panen = $1 AND tanggal = $2 AND pemanen_id = $3 AND blok_id = $4
+              AND (tph_id = $5 OR (tph_id IS NULL AND $5 IS NULL))
+          `, [
+            formData.nomor_panen || '',
+            formData.tanggal || '',
+            formData.pemanen_id || '',
+            selectedBlok.id,
+            formData.tph_id || null,
+          ]);
+
+          if (existingRows && existingRows.length > 0) {
+            console.log('Harvest record already exists, skipping insert to avoid duplicate');
+            setSuccessMessage(t('input.success.alreadySaved'));
+            setShowSuccessModal(true);
+            return;
+          }
+
+          if (photoUri || photoBase64) {
+            setUploadingPhoto(true);
+            const photo = await uploadPhotoToStorage(db);
+            uploadedPhotoId = photo.id;
+            uploadedPhotoUrl = photo.url;
+            setUploadingPhoto(false);
+          }
+
+          await db.query('BEGIN');
+
+          const totalRecords = finalBlokIds.length;
+          let insertedCount = 0;
+
+          console.log(`Preparing to insert ${totalRecords} records...`);
+
+          for (const blokId of finalBlokIds) {
              await db.query(`
                INSERT INTO harvest_records (
                   tanggal, divisi_id, blok_id, pemanen_id, tph_id, rotasi,
@@ -540,14 +601,37 @@ export default function InputPanenScreen() {
                parseFloat(formData.jumlah_brondolan_kg) || 0
              ]);
              insertedCount++;
-        }
-        
-        await db.query('COMMIT');
-        await db.end();
-        console.log(`Successfully inserted ${insertedCount} records`);
+          }
+          
+          await db.query('COMMIT');
+          console.log(`Successfully inserted ${insertedCount} records`);
 
-        setSuccessMessage(t('input.success.saveSuccess', { count: insertedCount }));
-        setShowSuccessModal(true);
+          setSuccessMessage(t('input.success.saveSuccess', { count: insertedCount }));
+          setShowSuccessModal(true);
+        } catch (onlineError: any) {
+          // Roll back first: after a failed statement PostgreSQL aborts the
+          // transaction, so cleanup queries would fail until rollback.
+          try {
+            await db.query('ROLLBACK');
+          } catch {
+            // Transaction may not have started; ignore.
+          }
+          // Best-effort cleanup of an orphan photo when the record insert fails.
+          if (uploadedPhotoId) {
+            try {
+              await db.query('DELETE FROM harvest_photos WHERE id = $1', [uploadedPhotoId]);
+            } catch (cleanupError) {
+              console.warn('Failed to clean up orphan photo:', cleanupError);
+            }
+          }
+          throw onlineError;
+        } finally {
+          try {
+            await db.end();
+          } catch (endError) {
+            console.error('Error closing database client:', endError);
+          }
+        }
       } catch (onlineError: any) {
         console.error('Online saving failed, falling back to offline queue:', onlineError);
         // Automatically switch to offline if online fails
@@ -590,6 +674,7 @@ export default function InputPanenScreen() {
       if (!result.canceled) {
         setPhotoUri(result.assets[0].uri);
         setPhotoBase64(result.assets[0].base64 || null);
+        setPhotoMimeType(inferPhotoMimeType(result.assets[0]));
       }
     } catch (error) {
       console.error('Error picking image:', error);
@@ -616,6 +701,7 @@ export default function InputPanenScreen() {
       if (!result.canceled) {
         setPhotoUri(result.assets[0].uri);
         setPhotoBase64(result.assets[0].base64 || null);
+        setPhotoMimeType(inferPhotoMimeType(result.assets[0]));
       }
     } catch (error) {
       console.error('Error taking photo:', error);
@@ -634,39 +720,35 @@ export default function InputPanenScreen() {
   const handleRemovePhoto = () => {
     setPhotoUri(null);
     setPhotoBase64(null);
+    setPhotoMimeType(null);
   };
 
-  const uploadPhotoToStorage = async (uri: string): Promise<string | null> => {
-    if (!photoBase64) {
-      console.warn("No base64 data available for upload");
-      // Fallback if base64 missing but uri exists (should not happen with new logic)
-      return null;
+  const uploadPhotoToStorage = async (
+    db: any
+  ): Promise<{ id: string; url: string }> => {
+    let base64 = photoBase64;
+    if (!base64 && photoUri) {
+      // Fallback: read the picked file directly when the picker did not return base64.
+      base64 = await FileSystem.readAsStringAsync(photoUri, { encoding: 'base64' });
+    }
+    if (!base64) {
+      throw new Error(t('input.error.photoBase64Missing'));
     }
 
-    try {
-      console.log('Uploading photo to Neon DB...');
-      const db = await getDbClient();
-      
-      // Insert into harvest_photos
-      const { rows } = await db.query(`
-        INSERT INTO harvest_photos (photo_data, mime_type)
-        VALUES ($1, $2)
-        RETURNING id
-      `, [photoBase64, 'image/jpeg']);
-      
-      await db.end();
+    console.log('Uploading photo to Neon DB...');
+    const { rows } = await db.query(`
+      INSERT INTO harvest_photos (photo_data, mime_type)
+      VALUES ($1, $2)
+      RETURNING id
+    `, [base64, photoMimeType || 'image/jpeg']);
 
-      if (rows && rows.length > 0) {
-        const photoId = rows[0].id;
-        console.log('Photo uploaded with ID:', photoId);
-        return `db-photo://${photoId}`;
-      }
-      
-      return null;
-    } catch (error) {
-      console.error('Error uploading photo:', error);
-      return null;
+    if (!rows || rows.length === 0) {
+      throw new Error(t('input.error.uploadPhoto'));
     }
+
+    const photoId = rows[0].id;
+    console.log('Photo uploaded with ID:', photoId);
+    return { id: photoId, url: `db-photo://${photoId}` };
   };
 
   const handleModalClose = () => {
@@ -699,6 +781,7 @@ export default function InputPanenScreen() {
     }));
     setPhotoUri(null);
     setPhotoBase64(null);
+    setPhotoMimeType(null);
     setTimeout(() => {
       scrollViewRef.current?.scrollTo({ y: 0, animated: true });
     }, 100);

@@ -60,6 +60,7 @@ export interface HarvestRecordQueueItem {
   nomor_panen?: string;
   jumlah_jjg: number;
   foto_path?: string;
+  foto_mime_type?: string | null;
   jumlah_brondolan_kg: number;
   sync_error?: string;
   created_at?: string;

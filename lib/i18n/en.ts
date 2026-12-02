@@ -396,10 +396,13 @@ export default {
         pickImage: "Failed to pick image",
         takeImage: "Failed to take photo",
         uploadPhoto: "Photo upload failed",
+        photoSaveFailed: "Failed to save photo to device storage. Please try again.",
+        photoBase64Missing: "Photo data is not available. Please retake the photo.",
         saveFailed: "Failed to save data: {{error}}. Check internet connection.",
       },
       success: {
         offlineSaved: "harvest data saved OFFLINE. Data will be uploaded when online.",
+        alreadySaved: "This harvest data was already saved. Duplicate skipped.",
         saved: "harvest data saved successfully.",
         saveSuccess: "{{count}} harvest data saved successfully. Continue to next input?",
         title: "Success",

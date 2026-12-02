@@ -91,8 +91,11 @@ Menyimpan data panen yang belum terkirim ke server.
 - `local_id` (integer, PK AUTOINCREMENT)
 - Semua kolom dari `harvest_records` Neon.
 - `foto_path` (text) - Path lokal ke file gambar di device.
+- `foto_mime_type` (text) - MIME type asli foto (contoh: `image/jpeg`, `image/png`, `image/webp`, `image/heic`). Kolom ini ditambahkan otomatis lewat migrasi SQLite.
 - `status` (text) - `pending`, `synced`, `error`.
 - `sync_error` (text) - Pesan error jika sinkronisasi gagal.
+
+File foto lokal dihapus setelah item berhasil disinkronkan dan tidak ada item lain yang masih mereferensikan path yang sama. Jika record sudah ada di server tetapi belum memiliki foto, foto lokal akan dilampirkan ke record tersebut. Foto yang hilang/kosong menandai item sebagai `error` (bukan dilewati) agar dapat dicoba ulang.
 
 ## Performance Optimization
 

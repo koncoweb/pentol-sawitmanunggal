@@ -15,6 +15,17 @@ export const getLocalDb = async () => {
   }
 };
 
+const migrateHarvestQueue = async (database: SQLite.SQLiteDatabase) => {
+  const columns = (await database.getAllAsync(
+    'PRAGMA table_info(harvest_records_queue)'
+  )) as Array<{ name?: string }>;
+  const columnNames = new Set(columns.map((column) => column.name));
+  if (!columnNames.has('foto_mime_type')) {
+    await database.execAsync('ALTER TABLE harvest_records_queue ADD COLUMN foto_mime_type TEXT');
+    console.log('Migrated harvest_records_queue: added foto_mime_type');
+  }
+};
+
 const initDb = async (database: SQLite.SQLiteDatabase) => {
   try {
     await database.execAsync("PRAGMA journal_mode = WAL");
@@ -23,6 +34,7 @@ const initDb = async (database: SQLite.SQLiteDatabase) => {
     for (const statement of CREATE_TABLES) {
       await database.execAsync(statement);
     }
+    await migrateHarvestQueue(database);
     console.log('Local database initialized');
   } catch (error) {
     console.error('Error initializing local database:', error);

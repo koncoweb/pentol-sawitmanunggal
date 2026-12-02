@@ -56,6 +56,7 @@ export const CREATE_TABLES = [
     nomor_panen TEXT,
     jumlah_jjg INTEGER,
     foto_path TEXT,
+    foto_mime_type TEXT,
     jumlah_brondolan_kg REAL,
     sync_error TEXT,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP

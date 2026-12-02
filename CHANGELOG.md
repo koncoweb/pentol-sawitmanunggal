@@ -1,5 +1,29 @@
 # Changelog
 
+## 2026-12-03
+
+### Fixed
+- Memperbaiki kegagalan simpan foto panen setelah upgrade Expo SDK 54:
+  - Import `expo-file-system` di `app/input-panen.tsx` dan `lib/offline/sync.ts` diganti menjadi `expo-file-system/legacy`; API legacy (`documentDirectory`, `getInfoAsync`, `writeAsStringAsync`, `copyAsync`, `readAsStringAsync`, `deleteAsync`) melempar error saat runtime pada API utama SDK 54 sehingga foto tidak pernah tersimpan.
+  - Foto offline kini memakai nama file unik (`photo_<timestamp>_<random>.<ext>`) agar tidak saling menimpa.
+  - Setelah menulis file, keberadaan dan ukuran file diverifikasi; jika gagal, proses simpan dibatalkan dengan pesan error yang terlihat (tidak lagi menelan error secara diam-diam).
+  - MIME type asli foto (JPEG/PNG/WebP/HEIC) disimpan di state dan antrean SQLite (`foto_mime_type`), tidak lagi selalu dipaksa `image/jpeg`.
+- Memperbaiki duplikasi dan foto yatim (orphan) saat sinkronisasi:
+  - Pengecekan duplikat dilakukan sebelum upload foto, baik pada submit online maupun `syncHarvestQueue`.
+  - Jika record sudah ada tetapi belum punya foto, foto lokal akan dilampirkan ke record tersebut.
+  - Foto yang sudah terlanjur di-upload akan dihapus kembali (best-effort) jika insert record gagal.
+  - File foto lokal dihapus setelah item antrean berhasil disinkronkan.
+  - Foto yang hilang/kosong sekarang menandai item sebagai `error` dengan pesan jelas agar bisa dicoba ulang, bukan dilewati diam-diam.
+- Memperbaiki tampilan foto pada halaman laporan:
+  - Query foto massal (semua `photo_data`) dihapus; laporan hanya memuat metadata foto sehingga payload jauh lebih kecil dan cepat.
+  - Foto `db-photo://` baru diambil dari tabel `harvest_photos` saat user membuka satu baris/record.
+  - Placeholder, indikator loading, dan pesan "Foto tidak tersedia" ditambahkan untuk foto yang hilang.
+- Menambahkan migrasi SQLite otomatis untuk kolom `foto_mime_type` pada `harvest_records_queue` (cek `PRAGMA table_info` + `ALTER TABLE`) agar database lokal lama tetap kompatibel.
+
+### Notes
+- `npm run typecheck` lulus tanpa error.
+- `npm run lint` lulus tanpa error (hanya warning existing).
+
 ## 2026-04-21
 
 ### Fixed

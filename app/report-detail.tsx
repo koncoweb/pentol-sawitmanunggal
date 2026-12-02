@@ -17,7 +17,6 @@ import { getDbClient } from '@/lib/db';
 import { useAuth } from '@/contexts/AuthContext';
 import { runQuery, useOfflineData, syncHarvestQueue } from '@/lib/offline';
 import ExportModal from '@/components/ExportModal';
-import * as FileSystem from 'expo-file-system';
 
 type HarvestRecord = {
   id: string;
@@ -48,6 +47,9 @@ type HarvestRecord = {
   is_local?: boolean;
 };
 
+const isDbPhotoUrl = (url: string | null | undefined) =>
+  typeof url === 'string' && url.startsWith('db-photo://');
+
 const HarvestImage = ({ url, onPress }: { url: string | null, onPress: () => void }) => {
   const [hasError, setHasError] = useState(false);
 
@@ -60,6 +62,19 @@ const HarvestImage = ({ url, onPress }: { url: string | null, onPress: () => voi
       <View style={[styles.thumbnail, { justifyContent: 'center', alignItems: 'center', backgroundColor: '#f0f0f0' }]}>
         <Text style={{ fontSize: 10, color: '#999' }}>No Img</Text>
       </View>
+    );
+  }
+
+  // Remote DB photos are loaded lazily when the row is opened, so only show
+  // a tappable placeholder here to keep the report payload small.
+  if (isDbPhotoUrl(url)) {
+    return (
+      <TouchableOpacity
+        onPress={onPress}
+        style={[styles.thumbnail, styles.photoButton]}
+      >
+        <ImageIcon size={18} color="#2d5016" />
+      </TouchableOpacity>
     );
   }
 
@@ -107,6 +122,9 @@ export default function ReportDetailScreen() {
   const [showExportModal, setShowExportModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedRecord, setSelectedRecord] = useState<HarvestRecord | null>(null);
+  const [modalPhotoUri, setModalPhotoUri] = useState<string | null>(null);
+  const [modalPhotoLoading, setModalPhotoLoading] = useState(false);
+  const [modalPhotoError, setModalPhotoError] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const months = [
@@ -120,6 +138,70 @@ export default function ReportDetailScreen() {
     console.log('ReportDetailScreen mounted v3 (Enhanced Filters)');
     loadReportData();
   }, [reportType, selectedYear, selectedMonth, selectedDay]);
+
+  // Load the full photo only when a record is opened, not for the whole report.
+  useEffect(() => {
+    let active = true;
+    setModalPhotoUri(null);
+    setModalPhotoError(false);
+
+    if (!selectedRecord?.foto_url) {
+      setModalPhotoLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+
+    const photoRef = selectedRecord.foto_url;
+    if (!isDbPhotoUrl(photoRef)) {
+      setModalPhotoLoading(false);
+      setModalPhotoUri(photoRef);
+      return () => {
+        active = false;
+      };
+    }
+
+    const loadModalPhoto = async () => {
+      setModalPhotoLoading(true);
+      let db: any = null;
+      try {
+        const photoId = photoRef.replace('db-photo://', '');
+        db = await getDbClient();
+        const { rows } = await db.query(
+          'SELECT photo_data, mime_type FROM harvest_photos WHERE id = $1 LIMIT 1',
+          [photoId]
+        );
+        if (!active) return;
+
+        const row = rows?.[0];
+        if (row?.photo_data) {
+          const mime = row.mime_type || 'image/jpeg';
+          const prefix = row.photo_data.startsWith('data:') ? '' : `data:${mime};base64,`;
+          setModalPhotoUri(`${prefix}${row.photo_data}`);
+        } else {
+          setModalPhotoError(true);
+        }
+      } catch (photoError) {
+        console.error('Error loading report photo:', photoError);
+        if (active) setModalPhotoError(true);
+      } finally {
+        if (db) {
+          try {
+            await db.end();
+          } catch (endError) {
+            console.error('Error closing photo db client:', endError);
+          }
+        }
+        if (active) setModalPhotoLoading(false);
+      }
+    };
+
+    loadModalPhoto();
+
+    return () => {
+      active = false;
+    };
+  }, [selectedRecord]);
 
   const loadReportData = async () => {
     try {
@@ -237,33 +319,9 @@ export default function ReportDetailScreen() {
 
         const { rows } = await db.query(query, queryParams);
 
-        // Process photos
-        const photoIds = rows
-          .map((r: any) => r.foto_url)
-          .filter((url: string | null) => url && url.startsWith('db-photo://'))
-          .map((url: string) => url.replace('db-photo://', ''));
-
-        const photoMap = new Map<string, string>();
-        if (photoIds.length > 0) {
-          const photoQuery = `SELECT id, photo_data FROM harvest_photos WHERE id = ANY($1::uuid[])`;
-          const photoResult = await db.query(photoQuery, [photoIds]);
-          photoResult.rows.forEach((row: any) => {
-            if (row.photo_data) {
-              const prefix = row.photo_data.startsWith('data:') ? '' : 'data:image/jpeg;base64,';
-              photoMap.set(row.id, `${prefix}${row.photo_data}`);
-            }
-          });
-        }
-
         await db.end();
 
         const formattedRemote: HarvestRecord[] = rows.map((row: any) => {
-          let finalPhotoUrl = row.foto_url;
-          if (finalPhotoUrl && finalPhotoUrl.startsWith('db-photo://')) {
-              const id = finalPhotoUrl.replace('db-photo://', '');
-              finalPhotoUrl = photoMap.get(id) || null;
-          }
-
           return {
             id: row.id,
             tanggal: typeof row.tanggal === 'string' ? row.tanggal : new Date(row.tanggal).toISOString(),
@@ -288,7 +346,7 @@ export default function ReportDetailScreen() {
             tangkai_panjang: row.tangkai_panjang || 0,
             jangkos: row.jangkos || 0,
             keterangan: row.keterangan || '-',
-            foto_url: finalPhotoUrl,
+            foto_url: row.foto_url || null,
             created_by_name: row.created_by_name || 'Unknown',
             is_local: false,
           };
@@ -694,32 +752,51 @@ export default function ReportDetailScreen() {
           </TouchableOpacity>
           {selectedRecord && selectedRecord.foto_url && (
             <View style={styles.fullImageContainer}>
-              <Image
-                source={{ uri: selectedRecord.foto_url }}
-                style={styles.fullImage}
-                resizeMode="contain"
-              />
-              <View style={styles.timestampOverlay}>
-                <Image 
-                  source={require('@/assets/images/lg-aep-cmyk-300dpi.jpg')} 
-                  style={styles.timestampLogo} 
-                  resizeMode="contain" 
+              {modalPhotoLoading ? (
+                <ActivityIndicator size="large" color="#fff" />
+              ) : modalPhotoUri ? (
+                <Image
+                  source={{ uri: modalPhotoUri }}
+                  style={styles.fullImage}
+                  resizeMode="contain"
+                  onError={() => {
+                    setModalPhotoUri(null);
+                    setModalPhotoError(true);
+                  }}
                 />
-                <View>
-                  <Text style={styles.timestampText}>
-                    {selectedRecord.estate_name}
-                  </Text>
-                  <Text style={styles.timestampText}>
-                    Divisi: {selectedRecord.divisi_name}
-                  </Text>
-                  <Text style={styles.timestampText}>
-                    {new Date(selectedRecord.tanggal).toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}, Waktu: {new Date(selectedRecord.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                  </Text>
-                  <Text style={styles.timestampText}>
-                    TPH: {selectedRecord.nomor_tph}
+              ) : (
+                <View style={styles.photoUnavailable}>
+                  <ImageIcon size={48} color="#bbb" />
+                  <Text style={styles.photoUnavailableText}>
+                    {modalPhotoError
+                      ? 'Foto tidak tersedia di server'
+                      : 'Foto tidak tersedia'}
                   </Text>
                 </View>
-              </View>
+              )}
+              {modalPhotoUri && (
+                <View style={styles.timestampOverlay}>
+                  <Image 
+                    source={require('@/assets/images/lg-aep-cmyk-300dpi.jpg')} 
+                    style={styles.timestampLogo} 
+                    resizeMode="contain" 
+                  />
+                  <View>
+                    <Text style={styles.timestampText}>
+                      {selectedRecord.estate_name}
+                    </Text>
+                    <Text style={styles.timestampText}>
+                      Divisi: {selectedRecord.divisi_name}
+                    </Text>
+                    <Text style={styles.timestampText}>
+                      {new Date(selectedRecord.tanggal).toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}, Waktu: {new Date(selectedRecord.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                    </Text>
+                    <Text style={styles.timestampText}>
+                      TPH: {selectedRecord.nomor_tph}
+                    </Text>
+                  </View>
+                </View>
+              )}
             </View>
           )}
         </View>
@@ -934,6 +1011,22 @@ const styles = StyleSheet.create({
     height: 30,
     borderRadius: 4,
     backgroundColor: '#eee',
+  },
+  photoButton: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#e8f5e9',
+    borderWidth: 1,
+    borderColor: '#c8e6c9',
+  },
+  photoUnavailable: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 12,
+  },
+  photoUnavailableText: {
+    color: '#bbb',
+    fontSize: 14,
   },
   noData: {
     fontSize: 12,

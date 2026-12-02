@@ -396,10 +396,13 @@ export default {
         pickImage: "Gagal mengambil gambar",
         takeImage: "Gagal mengambil foto",
         uploadPhoto: "Gagal mengupload foto",
+        photoSaveFailed: "Foto gagal disimpan ke penyimpanan perangkat. Silakan coba lagi.",
+        photoBase64Missing: "Data foto tidak tersedia. Silakan ambil ulang foto.",
         saveFailed: "Gagal menyimpan data: {{error}}. Periksa koneksi internet.",
       },
       success: {
         offlineSaved: "data panen berhasil disimpan OFFLINE. Data akan diupload saat online.",
+        alreadySaved: "Data panen ini sudah pernah disimpan. Duplikat dilewati.",
         saved: "data panen berhasil disimpan.",
         saveSuccess: "{{count}} data panen berhasil disimpan. Lanjutkan input data berikutnya?",
         title: "Berhasil",

@@ -528,12 +528,16 @@ Menggunakan `expo-sqlite` untuk menyimpan data secara lokal di perangkat.
 - **Master Data Sync**: Mengunduh data terbaru dari server Neon ke SQLite lokal saat aplikasi mendeteksi koneksi internet.
 - **Data Submission**: Saat user submit data panen, data masuk ke SQLite lokal dengan status `pending`.
 - **Background Sync**: Saat koneksi internet tersedia, aplikasi akan:
-    1. Mengunggah foto ke database (dalam format base64/blob).
-    2. Mengirim data transaksi ke tabel `harvest_records` di Neon.
-    3. Mengubah status lokal menjadi `synced`.
+    1. Mengecek apakah record sudah ada di server (mencegah duplikat sebelum upload foto).
+    2. Jika record sudah ada tetapi belum punya foto, melampirkan foto lokal ke record tersebut.
+    3. Mengunggah foto ke database (base64 + MIME type asli) untuk record baru.
+    4. Mengirim data transaksi ke tabel `harvest_records` di Neon.
+    5. Menghapus foto yatim (best-effort) jika insert gagal, lalu menghapus file lokal setelah status `synced`.
 
 ### 3. Image Handling
-Foto hasil panen disimpan sebagai path lokal saat offline, dan dikonversi ke base64 untuk disimpan di tabel `harvest_photos` saat sinkronisasi.
+Foto hasil panen disimpan sebagai path lokal unik di storage perangkat saat offline (`expo-file-system/legacy`), dengan verifikasi keberadaan/ukuran file setelah penulisan. MIME type asli disimpan di antrean, lalu foto dikonversi ke base64 dan disimpan di tabel `harvest_photos` saat sinkronisasi. Kegagalan menyimpan foto membatalkan proses dan menampilkan error (tidak ada silent loss).
+
+Di halaman laporan, metadata foto dimuat bersama data record, tetapi data base64 (`db-photo://`) baru diambil saat user membuka satu record. Ini menjaga payload laporan tetap kecil.
 
 ## Integration dengan Report Service
 ```typescript
