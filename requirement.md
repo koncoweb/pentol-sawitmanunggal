@@ -16,6 +16,9 @@ Aplikasi PENTOL dipakai untuk operasional panen sawit dengan kebutuhan utama:
 - Role minimal: `krani_panen`, `krani_buah`, `mandor`, `asisten`, `estate_manager`, `regional_gm`, `administrator`.
 - Konfigurasi endpoint auth harus valid pada runtime mobile Expo Go; aplikasi tidak boleh fallback ke `localhost` karena akan memicu gagal login di perangkat fisik.
 - Konfigurasi endpoint database Neon untuk sinkronisasi master/queue harus valid pada runtime mobile Expo Go agar proses sync tidak gagal dengan `Database configuration error`.
+- Akun dummy yang didokumentasikan di `CREDENTIALS.md` dan `app/setup-users.tsx` harus benar-benar bisa login dengan kredensial yang tertulis; password hash di `neon_auth.account` wajib disinkronkan ulang bila akun diimpor atau di-reset.
+- Email login harus sama persis dengan yang terdaftar (domain `@sawitmanunggal.com`). Typo domain seperti `@sawitmanuggal.com` harus dipahami sebagai kredensial salah (HTTP 401), bukan gangguan server.
+- Halaman `setup-users` hanya membuat akun/profil baru dan tidak boleh dijadikan cara me-reset password akun yang sudah ada; reset password dummy dilakukan lewat `scripts/reset-dummy-passwords.mjs`.
 - Saat konfigurasi database Neon belum tersedia di runtime, proses sync online harus dilewati secara aman (graceful skip) tanpa memunculkan error fatal ke user.
 
 ### 1b. Chat

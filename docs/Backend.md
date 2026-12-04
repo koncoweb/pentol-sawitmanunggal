@@ -36,6 +36,21 @@ Dokumen ini fokus pada perilaku data dan panduan operasional teknis.
 ### Schema `neon_auth`
 - `user`, `session`, `account`, `verification`, dll untuk lifecycle autentikasi.
 
+#### Akun Dummy & Reset Password
+
+Password Better Auth disimpan di `neon_auth.account.password` dengan format `salt:key` (scrypt, `N=16384`, `r=16`, `p=1`, `dkLen=64`). Login hanya berhasil jika hash tersebut cocok dengan password yang dikirim ke `sign-in/email`.
+
+Catatan operasional:
+- Email harus persis seperti yang terdaftar; typo domain (`@sawitmanuggal.com` vs `@sawitmanunggal.com`) menghasilkan HTTP 401.
+- Halaman `app/setup-users.tsx` memanggil `signUp.email`, sehingga akun yang sudah ada tidak di-reset passwordnya. Halaman itu hanya memperbarui profil untuk akun baru.
+- Untuk menyinkronkan ulang password dummy dengan `CREDENTIALS.md`:
+  ```bash
+  node scripts/reset-dummy-passwords.mjs          # tulis hash baru + verifikasi sign-in
+  node scripts/reset-dummy-passwords.mjs --check  # verifikasi tanpa menulis
+  ```
+- Script memakai `DATABASE_URL`/`EXPO_PUBLIC_NEON_DATABASE_URL` dan `EXPO_PUBLIC_NEON_AUTH_URL` dari `.env`, lalu memverifikasi hasilnya lewat endpoint `sign-in/email` (target: HTTP 200 untuk semua akun).
+- Jangan menyimpan hash password asli di dokumen atau log; script hanya mencetak status per email.
+
 ## Alur Sinkronisasi Offline
 
 ### 1) Downsync master (Neon → SQLite)

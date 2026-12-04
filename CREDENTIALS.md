@@ -4,6 +4,20 @@
 
 **Akun dummy belum dibuat otomatis.** Ikuti salah satu metode berikut untuk membuat akun testing.
 
+> **Status 2026-12-05:** ketujuh akun di bawah sudah diverifikasi bisa login (HTTP 200) ke Neon Auth. Password hash di `neon_auth.account` disinkronkan ulang dengan kredensial pada dokumen ini.
+
+## 🩺 Jika Login Gagal
+
+1. **Periksa ejaan email.** Email harus persis berakhiran `@sawitmanunggal.com` (dua huruf "n": `manunggal`). Typo seperti `krani.panen@sawitmanuggal.com` akan ditolak dengan HTTP 401.
+2. **Halaman `setup-users` bukan alat reset password.** Halaman itu hanya membuat akun/profil baru; jika akun sudah ada, password lamanya tidak diubah.
+3. **Sinkronkan ulang password dummy** dari root project:
+   ```bash
+   node scripts/reset-dummy-passwords.mjs          # reset hash lalu verifikasi
+   node scripts/reset-dummy-passwords.mjs --check  # hanya cek login
+   ```
+   Script memerlukan `DATABASE_URL` (atau `EXPO_PUBLIC_NEON_DATABASE_URL`) dan `EXPO_PUBLIC_NEON_AUTH_URL` di `.env`.
+4. **Bedakan jenis error.** HTTP 401 berarti email/password salah; pesan "tidak dapat terhubung ke server autentikasi" berarti masalah jaringan/konfigurasi endpoint.
+
 ## 🚀 Metode 1: Via Setup Page (TERCEPAT)
 
 1. **Start aplikasi:**

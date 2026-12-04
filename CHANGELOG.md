@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-05
+
+### Fixed
+- Memperbaiki login akun dummy yang sudah terdaftar tetapi selalu gagal:
+  - Password hash di `neon_auth.account` untuk tujuh akun dummy tidak lagi cocok dengan kredensial yang didokumentasikan (`panen123`, `buah123`, `mandor123`, dan seterusnya), sehingga endpoint `sign-in/email` mengembalikan HTTP 401 meskipun email benar.
+  - Hash password ketujuh akun dummy dibuat ulang memakai skema scrypt Better Auth dan diverifikasi langsung ke endpoint Neon Auth; seluruh akun kini mengembalikan HTTP 200.
+  - Ditambahkan `scripts/reset-dummy-passwords.mjs` untuk menyinkronkan ulang password akun dummy dengan `CREDENTIALS.md` dan `app/setup-users.tsx` (`--check` hanya memverifikasi login).
+- Menambahkan catatan troubleshooting login akun dummy:
+  - Email harus persis `@sawitmanunggal.com`; varian typo seperti `@sawitmanuggal.com` akan ditolak HTTP 401.
+  - Halaman `setup-users` hanya membuat akun/profil baru dan tidak me-reset password akun yang sudah ada, jadi menjalankan ulang halaman setup tidak memulihkan password dummy yang sudah berubah.
+
+### Notes
+- Verifikasi: sign-in ketujuh akun dummy berhasil (HTTP 200) melalui endpoint Neon Auth.
+- `npm run typecheck` dan `npm run lint` dijalankan setelah perubahan dokumentasi dan script.
+
 ## 2026-12-03
 
 ### Fixed
