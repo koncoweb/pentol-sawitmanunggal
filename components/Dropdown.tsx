@@ -24,6 +24,8 @@ interface DropdownProps {
   onSelect: (value: string) => void;
   required?: boolean;
   searchable?: boolean;
+  disabled?: boolean;
+  emptyText?: string;
 }
 
 export default function Dropdown({
@@ -34,13 +36,19 @@ export default function Dropdown({
   onSelect,
   required = false,
   searchable = false,
+  disabled = false,
+  emptyText,
 }: DropdownProps) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   const selectedItem = items.find((item) => item.value === value);
-  const displayText = selectedItem ? selectedItem.label : placeholder;
+  const displayText = selectedItem
+    ? selectedItem.label
+    : disabled && emptyText
+      ? emptyText
+      : placeholder;
 
   const filteredItems = searchable
     ? items.filter((item) =>
@@ -67,18 +75,27 @@ export default function Dropdown({
       </Text>
 
       <TouchableOpacity
-        style={[styles.selector, !selectedItem && styles.selectorPlaceholder]}
-        onPress={() => setVisible(true)}
+        style={[
+          styles.selector,
+          !selectedItem && styles.selectorPlaceholder,
+          disabled && styles.selectorDisabled,
+        ]}
+        onPress={() => {
+          if (!disabled) setVisible(true);
+        }}
+        disabled={disabled}
+        activeOpacity={disabled ? 1 : 0.7}
       >
         <Text
           style={[
             styles.selectorText,
             !selectedItem && styles.selectorTextPlaceholder,
           ]}
+          numberOfLines={1}
         >
           {displayText}
         </Text>
-        <ChevronDown size={20} color="#999" />
+        <ChevronDown size={20} color={disabled ? '#bbb' : '#999'} />
       </TouchableOpacity>
 
       <Modal visible={visible} animationType="slide">
@@ -152,12 +169,18 @@ const styles = StyleSheet.create({
   selector: {
     backgroundColor: '#fff',
     borderRadius: 8,
-    padding: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    minHeight: 48,
     borderWidth: 1,
     borderColor: '#e0e0e0',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
+  },
+  selectorDisabled: {
+    backgroundColor: '#f0f0f0',
   },
   selectorPlaceholder: {
     backgroundColor: '#f5f5f5',

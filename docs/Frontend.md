@@ -36,10 +36,27 @@ Frontend PENTOL dibangun dengan Expo + React Native + Expo Router, dengan pendek
    - Lanjut `syncHarvestQueue()`.
 2. Ambil data dropdown:
    - `getDivisi`, `getGang`, `getBlok`, `getPemanen`, `getTPH`.
-3. Submit:
+3. Isi form:
+   - Divisi, gang, blok, TPH, dan pemanen dipilih dari dropdown.
+   - Blok menyimpan `id`. Labelnya nama blok dan tahun tanam. Tahun tanam tidak diketik; nilainya mengikuti blok.
+   - TPH hanya menampilkan baris milik blok yang dipilih dan menyimpan `tph_id`. Nomor panen diisi terpisah.
+   - Mengganti divisi, gang, atau blok mengosongkan pilihan yang tidak lagi cocok.
+   - BJD yang tersimpan adalah jumlah janjang dikali BJR. Hasilnya terlihat di form.
+4. Submit:
    - Jika offline: simpan ke `harvest_records_queue`.
    - Jika online: insert langsung ke `harvest_records`.
    - Jika online gagal: fallback ke queue lokal.
+
+## Pengambilan Foto Panen
+
+Tombol foto membuka pilihan kamera atau galeri. Kedua jalur memakai opsi yang sama:
+
+- tanpa crop (`allowsEditing: false`), karena activity crop Android gagal di sebagian perangkat,
+- tanpa `base64` dari picker di perangkat, karena encoding base64 menghabiskan memori ponsel RAM kecil,
+- kompresi `quality: 0.5`, dengan satu kali ulang tanpa kompresi jika kompresi melempar error,
+- salinan langsung ke `documentDirectory/harvest_photos/` sebelum user lanjut mengisi form.
+
+URI sementara kamera atau galeri tidak disimpan sebagai satu-satunya path. Saat submit online atau sinkronisasi antrean, salinan lokal diunggah ke ImageKit dan URL-nya disimpan di `foto_url`. Laporan menampilkan thumbnail lewat `?tr=w-160,h-160`. Salinan yang belum masuk antrean dan belum terunggah dihapus saat user meninggalkan form. Foto di antrean baru dihapus setelah sinkronisasi berhasil. Di Android 13 ke atas, galeri memakai pemilih sistem dan tidak diblokir oleh penolakan izin media. Jika kamera gagal, dialog menawarkan galeri.
 
 Referensi:
 - `app/input-panen.tsx`
@@ -528,16 +545,16 @@ Menggunakan `expo-sqlite` untuk menyimpan data secara lokal di perangkat.
 - **Master Data Sync**: Mengunduh data terbaru dari server Neon ke SQLite lokal saat aplikasi mendeteksi koneksi internet.
 - **Data Submission**: Saat user submit data panen, data masuk ke SQLite lokal dengan status `pending`.
 - **Background Sync**: Saat koneksi internet tersedia, aplikasi akan:
-    1. Mengecek apakah record sudah ada di server (mencegah duplikat sebelum upload foto).
+    1. Mengecek apakah record sudah ada di server sebelum upload foto. Nomor panen yang terisi menjadi identitas. Nomor panen kosong hanya dianggap duplikat bila hasil panennya juga sama.
     2. Jika record sudah ada tetapi belum punya foto, melampirkan foto lokal ke record tersebut.
-    3. Mengunggah foto ke database (base64 + MIME type asli) untuk record baru.
-    4. Mengirim data transaksi ke tabel `harvest_records` di Neon.
-    5. Menghapus foto yatim (best-effort) jika insert gagal, lalu menghapus file lokal setelah status `synced`.
+    3. Menulis record baru ke `harvest_records` tanpa foto, lalu mengunggah file ke ImageKit (folder `harvest`) dan menyimpan URL-nya di `foto_url`.
+    4. Menyimpan URL yang sudah terunggah di antrean. Jika penulisan `foto_url` gagal, percobaan berikutnya memakai URL yang sama.
+    5. Menghapus file lokal setelah status `synced`.
 
 ### 3. Image Handling
-Foto hasil panen disimpan sebagai path lokal unik di storage perangkat saat offline (`expo-file-system/legacy`), dengan verifikasi keberadaan/ukuran file setelah penulisan. MIME type asli disimpan di antrean, lalu foto dikonversi ke base64 dan disimpan di tabel `harvest_photos` saat sinkronisasi. Kegagalan menyimpan foto membatalkan proses dan menampilkan error (tidak ada silent loss).
+Foto hasil panen disimpan sebagai path lokal unik di storage perangkat saat offline (`expo-file-system/legacy`), dengan verifikasi keberadaan/ukuran file setelah penulisan. MIME type asli disimpan di antrean. Saat sinkronisasi, file diunggah ke ImageKit dan URL-nya ditulis ke `foto_url`. Kegagalan upload membatalkan proses dan menampilkan error (tidak ada silent loss).
 
-Di halaman laporan, metadata foto dimuat bersama data record, tetapi data base64 (`db-photo://`) baru diambil saat user membuka satu record. Ini menjaga payload laporan tetap kecil.
+Di halaman laporan, thumbnail ImageKit diminta dengan `?tr=w-160,h-160`. Foto lama `db-photo://` baru diambil dari `harvest_photos` saat user membuka satu record.
 
 ## Integration dengan Report Service
 ```typescript

@@ -71,9 +71,11 @@ Perubahan terbaru:
 ### 2) Upsync queue (SQLite → Neon)
 
 Data panen offline disimpan ke `harvest_records_queue` lalu dikirim saat online:
-- upload foto ke `harvest_photos`,
-- insert data utama ke `harvest_records`,
+- upload foto ke ImageKit, folder `harvest`,
+- simpan URL ImageKit di `harvest_records.foto_url`,
 - update status queue ke `synced`/`error`.
+
+Foto tidak di-encode menjadi base64 oleh picker. Perangkat menyalin file ke `documentDirectory/harvest_photos/` lebih dulu. Saat online, file itu diunggah ke ImageKit lewat `lib/imagekit.ts`. Endpoint publik bawaan adalah `https://ik.imagekit.io/darlingapp/pentolsawitmanunggal`. Public key dibaca dari `EXPO_PUBLIC_IMAGEKIT_PUBLIC_KEY`. Private key disimpan di tabel `app_secrets` dan hanya dipakai database untuk `imagekit_upload_signature`; aplikasi tidak menandatangani sendiri dan tidak menghapus file. Record disimpan dulu, lalu URL foto ditulis. Foto lama `db-photo://` tetap dibaca dari `harvest_photos`.
 
 ## Risiko Teknis yang Harus Dijaga
 

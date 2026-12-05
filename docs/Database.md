@@ -66,14 +66,19 @@ Menyimpan data panen harian.
 - `bjr`, `buah_masak`, `buah_mentah`, `buah_mengkal`, `overripe`, `abnormal`, `buah_busuk`, `tangkai_panjang`, `jangkos` (integer)
 - `jumlah_jjg` (integer)
 - `jumlah_brondolan_kg` (numeric)
-- `foto_url` (text) - Berisi ID referensi ke `harvest_photos` (format: `db-photo://{id}`).
+- `foto_url` (text) - URL ImageKit untuk foto baru (`https://ik.imagekit.io/darlingapp/pentolsawitmanunggal/harvest/...`). Foto lama masih memakai `db-photo://{id}` yang menunjuk ke `harvest_photos`.
 - `status` (text) - `submitted`, `approved`, `rejected`.
 - `created_by` (text) - ID User pembuat.
 - `nomor_panen` (text)
 - `keterangan` (text)
 
+### 1b. app_secrets
+Menyimpan private key ImageKit di database, bukan di aplikasi.
+- `name` (text, PK) - Untuk upload panen: `imagekit_private_key`.
+- `value` (text) - Private key. Aplikasi tidak membaca kolom ini. Fungsi `imagekit_upload_signature(token, expire)` mengembalikan HMAC-SHA1 hex.
+
 ### 2. harvest_photos
-Penyimpanan foto berbasis database untuk menghindari ketergantungan pada Object Storage eksternal.
+Penyimpanan foto lama di database. Foto baru tidak lagi ditulis ke tabel ini; file diunggah ke ImageKit dan URL-nya disimpan di `harvest_records.foto_url`. Tabel ini tetap dipakai untuk record historis `db-photo://`.
 - `id` (uuid, PK)
 - `photo_data` (text) - Data foto dalam format Base64.
 - `mime_type` (text) - Contoh: `image/jpeg`.
@@ -90,7 +95,7 @@ Tabel `divisi`, `gang`, `blok`, `pemanen`, dan `tph` direplikasi dari Neon ke SQ
 Menyimpan data panen yang belum terkirim ke server.
 - `local_id` (integer, PK AUTOINCREMENT)
 - Semua kolom dari `harvest_records` Neon.
-- `foto_path` (text) - Path lokal ke file gambar di device.
+- `foto_path` (text) - Path lokal ke file gambar di `documentDirectory/harvest_photos/`. File ini disalin segera setelah kamera atau galeri selesai, bukan URI cache sementara.
 - `foto_mime_type` (text) - MIME type asli foto (contoh: `image/jpeg`, `image/png`, `image/webp`, `image/heic`). Kolom ini ditambahkan otomatis lewat migrasi SQLite.
 - `status` (text) - `pending`, `synced`, `error`.
 - `sync_error` (text) - Pesan error jika sinkronisasi gagal.

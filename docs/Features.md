@@ -41,11 +41,14 @@
 - Jangkos
 
 **Foto Hasil Panen:**
-- Ambil foto hasil panen menggunakan kamera device (mobile only)
+- Pilih sumber foto: kamera atau galeri
 - Preview foto sebelum submit
-- Foto disimpan langsung di database (Neon) dalam format Base64 pada tabel `harvest_photos`
+- File disalin ke penyimpanan aplikasi segera setelah dipilih, lalu diunggah ke ImageKit saat simpan. URL publiknya disimpan di `foto_url`
+- Laporan menampilkan thumbnail `?tr=w-160,h-160`. Foto yang dibuka memakai `?tr=w-1600`
+- Record lama `db-photo://` tetap dibuka dari database. Foto baru tidak ditulis sebagai base64
 - Foto bersifat opsional
 - Menampilkan loading overlay saat upload foto
+- Jika kamera gagal, user bisa beralih ke galeri tanpa meninggalkan form
 
 **Keterangan:**
 - Catatan tambahan (opsional)
@@ -55,29 +58,30 @@
 2. Aplikasi navigasi ke `/input-panen` (stack navigation)
 3. Sistem load master data (divisi list, dan data terkait divisi user)
 4. **Informasi Umum:**
-   - Auto-fill Nama Krani dari profile (read-only)
-   - Divisi (Read-only, sesuai assignment profile)
-   - Gang (Read-only, sesuai assignment profile)
-   - Tahun Tanam (Read-only, otomatis dari Blok yang dipilih)
+   - Tanggal default hari ini, format `YYYY-MM-DD`, dengan tombol kembali ke hari ini
+   - Nama Krani dari profile (read-only)
+   - Divisi dipilih dari dropdown
 
 5. **Lokasi & Blok:**
-   - **Pilih Blok** (Wajib) - Dropdown dengan search (Filter berdasarkan Divisi user)
-   - **Input Rotasi** (Wajib) - Input manual (Number)
-   - **Input Nomor Panen** (Wajib) - Input manual atau Dropdown 1-20
+   - **Pilih Gang** - Dropdown. Mengganti gang mengosongkan pemanen yang bukan anggotanya
+   - **Pilih Blok** (Wajib) - Dropdown dengan search. Nilai yang disimpan adalah id blok. Label menampilkan nama dan tahun tanam
+   - **Tahun Tanam** - Read-only, terisi otomatis dari blok yang dipilih
+   - **Pilih TPH** - Dropdown id, hanya TPH pada blok tersebut
+   - **Nomor Panen** - Input angka terpisah dari TPH
 
 6. **Detail Panen:**
-   - **Pilih Nama Pemanen** (Wajib) - Dropdown dengan search (Filter berdasarkan Gang user)
-   - Krani memilih pemanen yang akan diinput hasil panennya.
-   - Bisa input untuk satu atau lebih pemanen (sesuai implementasi).
-7. **Hasil Panen (JJG):** Input data BJD dan BJR (semua field opsional dengan default 0)
+   - **Pilih Nama Pemanen** (Wajib) - Dropdown dengan search (Filter berdasarkan Gang)
+   - Satu pemanen per simpan
+   - **Rotasi** (Wajib) - Input angka
+7. **Hasil Panen:** Jumlah janjang wajib. BJR opsional (kosong dihitung 0). BJD ditampilkan sebagai janjang × BJR dan nilai itulah yang disimpan. Brondolan (kg) opsional
 8. **Kriteria Buah:** Input semua field kriteria buah termasuk Tangkai Panjang dan Jangkos (semua opsional dengan default 0)
-9. (Opsional) Ambil foto hasil panen menggunakan kamera:
-    - Klik tombol "Ambil Foto Hasil Panen"
-    - Request izin kamera (jika belum granted)
-    - Buka camera view dengan overlay controls
-    - Ambil foto dengan tombol capture
-    - Preview foto yang sudah diambil
+9. (Opsional) Lampirkan foto hasil panen:
+    - Klik tombol "Upload Foto"
+    - Pilih Kamera atau Galeri
+    - Jika kamera, minta izin kamera bila belum diberikan
+    - Foto disalin ke penyimpanan aplikasi dan ditampilkan sebagai preview
     - Bisa hapus foto dan ambil ulang jika perlu
+    - Jika kamera tidak tersedia atau gagal, pilih foto dari galeri
 10. Tambahkan keterangan jika perlu
 11. Simpan data dengan status "draft"
 12. Jika ada foto, simpan foto ke database (Neon)
@@ -98,37 +102,24 @@
   - Green header dengan title "Input Panen Sawit"
   - Back button di kiri
   - Calendar icon di kanan atas
-- **Dropdown Selector** untuk pilihan tunggal (Divisi, Gang, TPH, Tahun Tanam)
-  - Modal bottom sheet dengan smooth animation
-  - Search functionality untuk list panjang (>5 items)
-  - Visual feedback dengan selected state (light green background)
-  - Clear placeholder dan label text
-- **Multi-Select Dropdown** untuk Blok dan Nama Pemanen
-  - Bisa pilih lebih dari 1 item sekaligus
-  - Tampilan chip untuk item terpilih
-  - Counter jumlah item dipilih
-  - Tombol "Hapus Semua" untuk clear selection
-  - Checkmark icon untuk item terpilih
-  - Tombol "Selesai" di footer modal
-  - Search functionality
-- **Editable Dropdown** untuk Nomor Panen
-  - TextInput yang bisa diketik manual
-  - Tombol dropdown di sebelah kanan untuk membuka pilihan
-  - List 1-20 tersedia untuk quick select
-  - Keyboard type: number-pad
+- **Dropdown** untuk Divisi, Gang, Blok, TPH, dan Pemanen
+  - Satu pilihan per field; blok dan TPH menyimpan id, bukan teks bebas
+  - Blok selalu bisa dicari. Label blok memuat tahun tanam
+  - TPH menunggu blok dipilih, lalu hanya menampilkan TPH blok itu
+  - Bidang turunan nonaktif sampai induknya dipilih
 - **Form Layout:**
-  - Section-based layout (Informasi Umum, Lokasi & Blok, Detail Panen, dll)
-  - Side-by-side fields untuk Divisi & Tahun Tanam, Rotasi & Nomor Panen
-  - Auto-filled field untuk Nama Krani (read-only)
-  - Dropdown Divisi yang dapat diubah (tidak lagi read-only)
+  - Section-based layout (Informasi Umum, Lokasi & Blok, Detail Panen, Hasil Panen)
+  - Nama Krani dan tahun tanam read-only
+  - Divisi dapat diubah. Mengganti divisi mengosongkan gang, blok, pemanen, dan TPH
+  - Tombol simpan tetap di bawah layar
+  - Nomor panen adalah input angka, terpisah dari TPH
 - Input fields dengan keyboard type yang sesuai (number-pad, decimal-pad)
 - Form validation untuk field wajib
-- Camera integration dengan expo-camera:
-  - Fullscreen camera view dengan overlay controls
-  - Tombol capture dengan circular design
-  - Close button untuk cancel
+- Pemilih foto memakai `expo-image-picker` (kamera sistem dan galeri), bukan kamera kustom di dalam aplikasi:
+  - Tanpa crop wajib, karena crop gagal di sebagian perangkat
+  - File lokal diverifikasi sebelum preview dipakai
   - Photo preview dengan opsi hapus
-  - Dashed border button untuk trigger camera
+  - Tombol putus-putus untuk membuka pilihan sumber foto
 - Loading state saat menyimpan data dan upload foto
 - Loading overlay dengan progress indicator
 - Success alert dan auto-navigate back ke dashboard

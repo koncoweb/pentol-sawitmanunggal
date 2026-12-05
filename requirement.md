@@ -31,9 +31,28 @@ Aplikasi PENTOL dipakai untuk operasional panen sawit dengan kebutuhan utama:
 - Saat online, data dikirim ke Neon dan status antrean diperbarui.
 - Jika submit online gagal, wajib fallback ke antrean lokal.
 - Foto panen wajib disimpan ke storage perangkat sebelum antrean lokal ditulis. Kegagalan menyimpan foto harus membatalkan proses simpan dan menampilkan pesan error; foto tidak boleh hilang secara diam-diam.
+- Saat online, foto diunggah ke ImageKit (folder `harvest`) dan `harvest_records.foto_url` menyimpan URL ImageKit, bukan base64 di `harvest_photos`.
+- Upload ImageKit memakai public key di aplikasi dan tanda tangan HMAC yang dihitung di database (`imagekit_upload_signature`). Private key tidak ikut ke bundle aplikasi.
+- Foto lama berformat `db-photo://` tetap dibaca dari `harvest_photos`. Foto baru di laporan memakai URL ImageKit, dengan transformasi kecil untuk thumbnail.
+- Pengambilan foto tidak boleh memaksa crop (`allowsEditing`). Activity crop Android gagal di sebagian perangkat (URI kamera tidak terbaca, penulisan EXIF, atau kehabisan memori) dan seluruh proses terlihat sebagai gagal mengambil foto.
+- Picker tidak boleh diminta mengembalikan base64 di perangkat. Encoding base64 di modul native membuat perangkat RAM kecil kehabisan memori sebelum URI tersedia. Upload mengirim file lokal ke ImageKit. Base64 hanya dipakai bila URI file tidak ada.
+- Jika kompresi (`quality` < 1) gagal, pengambilan diulang sekali tanpa kompresi ulang supaya file asli tetap bisa disalin.
+- Setelah picker berhasil, file wajib disalin ke `documentDirectory/harvest_photos/` sebelum user melanjutkan. URI cache atau `content://` dari kamera/galeri tidak boleh menjadi satu-satunya salinan.
+- User harus bisa memilih kamera atau galeri. Kegagalan kamera (izin ditolak atau tidak ada aplikasi kamera) tidak boleh menutup satu-satunya jalan melampirkan foto.
+- Di Android 13 ke atas, penolakan izin media tidak boleh memblokir pemilih foto sistem.
+- Pesan error foto wajib memakai kunci terjemahan yang ada (termasuk `input.error.title`), bukan kunci mentah.
 - Nama file foto harus unik, dan keberadaan serta ukuran file wajib diverifikasi setelah penulisan.
 - MIME type asli foto harus disimpan di antrean dan dipakai saat upload ke Neon (tidak boleh selalu dipaksa `image/jpeg`).
-- Sebelum upload foto pada submit online, sistem wajib mengecek duplikat record agar tidak membuat foto yatim (orphan photo).
+- Sebelum upload foto, sistem mengecek duplikat. Nomor panen yang terisi menjadi identitas record. Nomor panen kosong hanya dianggap duplikat bila tanggal, pemanen, blok, TPH, dan hasil panennya sama, supaya entri lain yang belum bernomor tetap tersimpan.
+- Jika record yang sama sudah ada tetapi belum punya foto, foto baru dilampirkan ke record itu dan tidak dihapus sebagai duplikat.
+- Blok dipilih dari dropdown berdasarkan `id`, dengan label nama dan tahun tanam. Simpan tidak boleh mencocokkan nama yang diketik.
+- Tahun tanam tampil read-only dan terisi dari blok yang dipilih.
+- TPH dipilih dari dropdown `id` yang hanya berisi TPH milik blok terpilih. Nomor panen adalah input angka terpisah dan tidak boleh diisi dari nomor TPH.
+- Mengganti divisi mengosongkan gang, blok, tahun tanam, pemanen, dan TPH. Mengganti gang mengosongkan pemanen yang bukan anggota gang baru. Mengganti blok mengosongkan TPH yang bukan milik blok itu.
+- Tanggal memakai format `YYYY-MM-DD` dan ditolak bila formatnya salah. Tombol hari ini mengembalikan tanggal perangkat.
+- BJR bisa diisi di form. `hasil_panen_bjd` yang disimpan tetap `jumlah janjang × BJR`; BJR kosong dihitung 0 dan hasilnya terlihat di form sebelum simpan.
+- Jumlah janjang wajib bilangan bulat lebih dari 0. Input desimal, koma, atau teks ditolak sebelum insert ke `jumlah_jjg`, baik online maupun antrean offline.
+- File foto di `harvest_photos/` yang belum masuk antrean dan belum terunggah dihapus saat user meninggalkan form, menghapus foto, atau menutup dialog simpan yang tidak menahan file itu (termasuk simpan duplikat). Foto yang sudah masuk antrean tidak dihapus sampai sinkronisasi selesai.
 
 ### 3. Data Master Dropdown
 - Dropdown `divisi`, `gang`, `blok`, `tph`, `pemanen` harus tersedia saat offline.
@@ -59,17 +78,17 @@ Aplikasi PENTOL dipakai untuk operasional panen sawit dengan kebutuhan utama:
 
 ### 5. Sinkronisasi Queue Panen
 - Item antrean status `pending/error` harus dicoba sinkron ulang saat online.
-- Pengecekan duplikat record harus dilakukan sebelum upload foto, bukan sesudahnya.
-- Upload foto dilakukan sebelum insert record, dengan MIME type asli dari antrean.
+- Pengecekan duplikat memakai aturan yang sama dengan submit online, dan dilakukan sebelum upload foto.
+- Record ditulis dulu tanpa foto. Foto diunggah setelah record ada, dengan MIME type asli dari antrean.
 - Jika record sudah ada di server tetapi belum memiliki foto, foto lokal harus dilampirkan ke record tersebut agar tidak hilang.
-- Jika insert record gagal setelah foto ter-upload, foto yatim harus dihapus kembali (best-effort).
+- URL ImageKit yang sudah terunggah disimpan di antrean sebelum `foto_url` ditulis. Jika update gagal, percobaan berikutnya memakai URL yang sama dan tidak mengunggah file baru.
 - File foto lokal harus dihapus setelah item berhasil disinkronkan.
 - Foto yang hilang/kosong harus menandai item sebagai `error` dengan pesan jelas agar dapat dicoba ulang, bukan dilewati diam-diam.
 - Gagal sinkron harus menyimpan pesan error per item agar bisa ditinjau.
 
 ### 7. Foto Panen di Laporan
 - Laporan tidak boleh memuat seluruh data foto (base64) sekaligus.
-- Laporan hanya memuat metadata foto (`foto_url`); foto `db-photo://` diambil secara lazy saat user membuka satu record.
+- Laporan tidak memuat payload foto sekaligus. Thumbnail ImageKit diminta dengan `tr=w-160,h-160`. Foto lama `db-photo://` tetap diambil dari `harvest_photos` hanya saat satu record dibuka.
 - Tampilan harus memiliki placeholder, indikator loading, dan pesan "Foto tidak tersedia" saat foto tidak dapat dimuat.
 - MIME type foto harus dipakai saat membentuk data URI agar PNG/WebP/HEIC tidak salah dirender.
 

@@ -2,6 +2,52 @@
 
 ## 2026-12-05
 
+### Changed
+- Versi aplikasi menjadi `1.0.2` agar APK baru dikenali sebagai update di perangkat yang sudah memasang build sebelumnya.
+- Foto panen baru diunggah ke ImageKit, bukan disimpan sebagai base64 di `harvest_photos`. `foto_url` menyimpan URL `https://ik.imagekit.io/darlingapp/pentolsawitmanunggal/harvest/...`. Laporan memakai transformasi `tr=w-160,h-160` untuk thumbnail dan `tr=w-1600` saat foto dibuka. Record lama `db-photo://` tetap dibaca dari database.
+- Upload membutuhkan `EXPO_PUBLIC_IMAGEKIT_PUBLIC_KEY`. Private key tidak ikut ke aplikasi. Tanda tangan dihitung di database lewat `imagekit_upload_signature`.
+
+### Fixed
+- Nomor panen kosong tidak lagi menelan entri panen lain pada hari, pemanen, blok, dan TPH yang sama. Duplikat tanpa nomor hanya terjadi bila hasil panennya juga sama.
+- Jika record yang sama sudah tersimpan tanpa foto, foto baru dilampirkan, bukan dibuang saat dialog ditutup.
+- Gagal menulis `foto_url` setelah upload tidak mengunggah file ImageKit baru pada percobaan berikutnya. URL yang sudah ada dipakai ulang.
+
+## 2026-12-05
+
+### Fixed
+- Jumlah janjang sekarang wajib bilangan bulat lebih dari 0. Keyboard angka biasa dipakai, dan nilai seperti `12.5` atau `12,5` ditolak sebelum insert sehingga tidak lagi gagal diam-diam di kolom integer `jumlah_jjg` atau tersimpan terpotong.
+- Foto lokal yang belum diantrekan atau diunggah dihapus saat user kembali, gestur keluar, menghapus foto, atau menutup dialog simpan yang tidak menahan file (termasuk data duplikat). Foto yang sudah masuk antrean tetap disimpan sampai sinkronisasi selesai.
+
+## 2026-12-05
+
+### Changed
+- Memperbaiki pemakaian form input panen:
+  - Blok dan TPH dipilih dari dropdown berdasarkan id. Label blok menampilkan nama dan tahun tanam. Tahun tanam menjadi read-only dan mengikuti blok, bukan daftar tahun 2008–2045 yang menyaring blok.
+  - Nomor panen kembali menjadi input angka. Field yang berlabel Nomor TPH tidak lagi menulis ke `nomor_panen` dan mengosongkan `tph_id`.
+  - Mengganti divisi mengosongkan gang, blok, tahun tanam, pemanen, dan TPH. Mengganti gang mengosongkan pemanen di luar gang itu. Mengganti blok mengosongkan TPH yang bukan miliknya.
+  - BJR tampil di form. BJD yang disimpan tetap jumlah janjang dikali BJR, dan hasilnya terlihat sebelum simpan. Jumlah janjang ditandai wajib.
+  - Tanggal punya tombol hari ini dan ditolak bila bukan `YYYY-MM-DD`. Nama krani tampil sebagai teks read-only. Tombol simpan menempel di bawah layar.
+  - Dropdown bersama punya tinggi sentuh minimal 48, teks satu baris, serta keadaan nonaktif dengan petunjuk "pilih divisi/blok dulu".
+
+## 2026-12-05
+
+### Fixed
+- Memperbaiki gagal mengambil/mengunggah foto panen di sebagian perangkat:
+  - `allowsEditing` (crop 4:3) dihapus dari kamera dan galeri. Activity crop Android melempar error di sebagian perangkat saat URI kamera tidak terbaca, penulisan EXIF gagal, atau bitmap penuh tidak muat di memori, sehingga picker menolak seluruh hasil dan UI menampilkan "Gagal mengambil foto".
+  - Picker tidak lagi meminta `base64` di perangkat. Encoding base64 di modul native membuat perangkat RAM kecil kehabisan memori sebelum file tersedia. Base64 dibaca dari salinan lokal hanya saat upload.
+  - Jika kompresi gambar gagal, pengambilan diulang sekali tanpa kompresi ulang.
+  - File foto disalin ke `documentDirectory/harvest_photos/` segera setelah picker berhasil, lalu ukurannya diverifikasi. URI cache/`content://` tidak lagi menjadi satu-satunya salinan.
+  - Tombol foto membuka pilihan kamera atau galeri. Kegagalan kamera menawarkan galeri, dan sebaliknya.
+  - Di Android 13+, penolakan izin media tidak lagi memblokir pemilih foto sistem. Akses galeri terbatas (`limited`) diterima.
+  - Izin kamera iOS ditambahkan lewat `expo-image-picker` dan `ios.infoPlist` agar build mandiri tidak menolak kamera karena usage description kosong.
+- Menambahkan kunci terjemahan yang tampil mentah di form input panen: `input.error.title`, `input.section.notes`, `input.hint.photo`, `input.placeholder.addNotes`, plus pesan izin galeri dan kamera tidak tersedia.
+
+### Notes
+- Perbaikan alur picker berlaku pada bundle JavaScript saat ini.
+- String izin kamera/galeri iOS baru aktif setelah build native berikutnya.
+
+## 2026-12-05
+
 ### Fixed
 - Memperbaiki login akun dummy yang sudah terdaftar tetapi selalu gagal:
   - Password hash di `neon_auth.account` untuk tujuh akun dummy tidak lagi cocok dengan kredensial yang didokumentasikan (`panen123`, `buah123`, `mandor123`, dan seterusnya), sehingga endpoint `sign-in/email` mengembalikan HTTP 401 meskipun email benar.

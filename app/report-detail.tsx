@@ -12,6 +12,7 @@ import {
   RefreshControl,
 } from 'react-native';
 import { useRouter, useLocalSearchParams, useNavigation } from 'expo-router';
+import { isImageKitUrl, withImageKitTransform } from '@/lib/imagekit';
 import { ArrowLeft, Calendar, Filter, Image as ImageIcon, X, Download, ChevronDown, ChevronUp, WifiOff } from 'lucide-react-native';
 import { getDbClient } from '@/lib/db';
 import { useAuth } from '@/contexts/AuthContext';
@@ -86,10 +87,12 @@ const HarvestImage = ({ url, onPress }: { url: string | null, onPress: () => voi
     );
   }
 
+  const displayUrl = isImageKitUrl(url) ? withImageKitTransform(url, 'w-160,h-160') : url;
+
   return (
     <TouchableOpacity onPress={onPress}>
       <Image 
-        source={{ uri: url }} 
+        source={{ uri: displayUrl }} 
         style={[styles.thumbnail, { borderWidth: 1, borderColor: '#ccc' }]} 
         resizeMode="cover"
         onError={(e) => {
@@ -155,7 +158,9 @@ export default function ReportDetailScreen() {
     const photoRef = selectedRecord.foto_url;
     if (!isDbPhotoUrl(photoRef)) {
       setModalPhotoLoading(false);
-      setModalPhotoUri(photoRef);
+      setModalPhotoUri(
+        isImageKitUrl(photoRef) ? withImageKitTransform(photoRef, 'w-1600') : photoRef
+      );
       return () => {
         active = false;
       };

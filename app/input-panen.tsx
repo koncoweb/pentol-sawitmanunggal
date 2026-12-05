@@ -11,11 +11,14 @@ import {
   Image,
   Platform,
   Modal,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { useRouter, useNavigation } from 'expo-router';
 import { useAuth } from '@/contexts/AuthContext';
 import { getDbClient } from '@/lib/db';
 import { useOfflineData, runCommand, runQuery, syncHarvestQueue, syncMasterData } from '@/lib/offline';
+import { uploadHarvestPhoto } from '@/lib/imagekit';
+import { EXISTING_HARVEST_SQL, existingHarvestParams } from '@/lib/harvest-match';
 import { ChevronLeft, Save, X, Check, Calendar, Image as ImageIcon, WifiOff } from 'lucide-react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -24,8 +27,6 @@ import * as SQLite from 'expo-sqlite';
 
 import { useTranslation } from 'react-i18next';
 import Dropdown from '@/components/Dropdown';
-import MultiSelectDropdown from '@/components/MultiSelectDropdown';
-import EditableDropdown from '@/components/EditableDropdown';
 
 interface Divisi {
   id: string;
@@ -48,8 +49,30 @@ interface Pemanen {
 
 interface TPH {
   id: string;
+  blok_id: string;
   nomor_tph: string;
 }
+
+const toLocalIsoDate = (date = new Date()) => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const isIsoDate = (value: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split('-').map(Number);
+  const parsed = new Date(year, month - 1, day);
+  return parsed.getFullYear() === year && parsed.getMonth() === month - 1 && parsed.getDate() === day;
+};
+
+const parseWholeNumber = (value: string) => {
+  const trimmed = value.trim();
+  if (!/^[0-9]+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+};
 
 interface Gang {
   id: string;
@@ -84,6 +107,85 @@ const inferPhotoMimeType = (asset: ImagePicker.ImagePickerAsset) => {
     default:
       return 'image/jpeg';
   }
+};
+
+const PHOTO_MEDIA_TYPES: ImagePicker.MediaType[] = ['images'];
+
+const errorMessageOf = (error: unknown) => String((error as { message?: string })?.message || error || '');
+
+const isPermissionError = (error: unknown) => {
+  const message = errorMessageOf(error).toLowerCase();
+  return message.includes('permission') || message.includes('rejected');
+};
+
+const isCameraAppMissing = (error: unknown) => {
+  const message = errorMessageOf(error).toLowerCase();
+  return message.includes('resolve activity') || message.includes('no activity found') || message.includes('activitynotfound');
+};
+
+const isStoredHarvestPhoto = (uri: string | null) => !!uri && uri.includes(`${FileSystem.documentDirectory || ''}harvest_photos/`);
+
+// Crop (`allowsEditing`) and in-picker base64 are the two options that fail on a
+// subset of devices: the Android crop activity throws when it cannot read the
+// camera URI, and base64 encoding runs out of memory on low-RAM phones.
+// Ask for a compressed file first, then retry as a raw copy if compression throws.
+const buildPickerOptions = (quality: number): ImagePicker.ImagePickerOptions => ({
+  mediaTypes: PHOTO_MEDIA_TYPES,
+  allowsEditing: false,
+  quality,
+  base64: !FileSystem.documentDirectory,
+  exif: false,
+  preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+});
+
+const launchPickerResilient = async (
+  launch: (options: ImagePicker.ImagePickerOptions) => Promise<ImagePicker.ImagePickerResult>
+) => {
+  try {
+    return await launch(buildPickerOptions(0.5));
+  } catch (error) {
+    if (isPermissionError(error) || isCameraAppMissing(error)) {
+      throw error;
+    }
+    console.warn('Compressed photo capture failed, retrying without recompression:', error);
+    return await launch(buildPickerOptions(1));
+  }
+};
+
+const persistPickedPhoto = async (asset: ImagePicker.ImagePickerAsset) => {
+  const mimeType = inferPhotoMimeType(asset);
+  if (!FileSystem.documentDirectory) {
+    return { path: asset.uri, mimeType, persisted: false };
+  }
+
+  const extension = getPhotoExtension(mimeType, asset.uri);
+  const filename = `photo_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${extension}`;
+  const harvestDir = `${FileSystem.documentDirectory}harvest_photos/`;
+  const dirInfo = await FileSystem.getInfoAsync(harvestDir);
+  if (!dirInfo.exists) {
+    await FileSystem.makeDirectoryAsync(harvestDir, { intermediates: true });
+  }
+
+  const destPath = `${harvestDir}${filename}`;
+  if (asset.base64) {
+    await FileSystem.writeAsStringAsync(destPath, asset.base64, { encoding: 'base64' });
+  } else {
+    try {
+      await FileSystem.copyAsync({ from: asset.uri, to: destPath });
+    } catch (copyError) {
+      // Some OEM cameras hand back a content URI that copyAsync cannot read.
+      const base64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: 'base64' });
+      if (!base64) throw copyError;
+      await FileSystem.writeAsStringAsync(destPath, base64, { encoding: 'base64' });
+    }
+  }
+
+  const savedInfo = await FileSystem.getInfoAsync(destPath);
+  if (!savedInfo.exists || (typeof savedInfo.size === 'number' && savedInfo.size <= 0)) {
+    throw new Error('Photo file is empty after saving');
+  }
+
+  return { path: destPath, mimeType, persisted: true };
 };
 
 const getFormattedDate = (dateString: string) => {
@@ -128,6 +230,11 @@ export default function InputPanenScreen() {
   const [tphList, setTphList] = useState<TPH[]>([]);
   const [gangList, setGangList] = useState<Gang[]>([]);
   const [photoUri, setPhotoUri] = useState<string | null>(null);
+  const photoUriRef = useRef<string | null>(null);
+  const photoRetainedRef = useRef(false);
+  useEffect(() => {
+    photoUriRef.current = photoUri;
+  }, [photoUri]);
   const [photoBase64, setPhotoBase64] = useState<string | null>(null);
   const [photoMimeType, setPhotoMimeType] = useState<string | null>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -137,12 +244,11 @@ export default function InputPanenScreen() {
   const activeDivisiRef = useRef<string>('');
   const masterCacheRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [formData, setFormData] = useState({
-    tanggal: new Date().toISOString().split('T')[0],
+    tanggal: toLocalIsoDate(),
     divisi_id: profile?.divisi_id || '',
     tahun_tanam: '',
     gang_id: '',
-    blok_ids: [] as string[],
-    blok_name: '',
+    blok_id: '',
     pemanen_id: '',
     tph_id: '',
     rotasi: '',
@@ -380,41 +486,51 @@ export default function InputPanenScreen() {
     }
   }, [isMasterBootstrapping, formData.divisi_id, loadDivisiData, profile?.divisi_id]);
 
-  const saveToOfflineQueue = async (finalBlokIds: string[], userId: string) => {
-    const jjg = parseFloat(formData.hasil_panen_bjd) || 0;
+  const saveToOfflineQueue = async (finalBlokIds: string[], userId: string, remotePhotoUrl?: string | null) => {
+    const jjg = parseWholeNumber(formData.hasil_panen_bjd);
+    if (jjg == null || jjg <= 0) {
+      throw new Error(t('input.error.wholeBunches'));
+    }
     const bjr = parseInt(formData.bjr) || 0;
     const bjd = jjg * bjr;
 
     let localPhotoPath: string | null = null;
     if (photoUri || photoBase64) {
       try {
-        const extension = getPhotoExtension(photoMimeType, photoUri);
-        const filename = `photo_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${extension}`;
-        const harvestDir = `${FileSystem.documentDirectory || ''}harvest_photos/`;
+        if (isStoredHarvestPhoto(photoUri) && photoUri) {
+          const savedInfo = await FileSystem.getInfoAsync(photoUri);
+          if (!savedInfo.exists || (typeof savedInfo.size === 'number' && savedInfo.size <= 0)) {
+            throw new Error('Photo file is empty after saving');
+          }
+          localPhotoPath = photoUri;
+        } else {
+          const extension = getPhotoExtension(photoMimeType, photoUri);
+          const filename = `photo_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${extension}`;
+          const harvestDir = `${FileSystem.documentDirectory || ''}harvest_photos/`;
 
-        const dirInfo = await FileSystem.getInfoAsync(harvestDir);
-        if (!dirInfo.exists) {
-          await FileSystem.makeDirectoryAsync(harvestDir, { intermediates: true });
+          const dirInfo = await FileSystem.getInfoAsync(harvestDir);
+          if (!dirInfo.exists) {
+            await FileSystem.makeDirectoryAsync(harvestDir, { intermediates: true });
+          }
+
+          const destPath = harvestDir + filename;
+          if (photoBase64) {
+            await FileSystem.writeAsStringAsync(destPath, photoBase64, {
+              encoding: 'base64',
+            });
+          } else if (photoUri) {
+            await FileSystem.copyAsync({
+              from: photoUri,
+              to: destPath,
+            });
+          }
+
+          const savedInfo = await FileSystem.getInfoAsync(destPath);
+          if (!savedInfo.exists || (typeof savedInfo.size === 'number' && savedInfo.size <= 0)) {
+            throw new Error('Photo file is empty after saving');
+          }
+          localPhotoPath = destPath;
         }
-
-        const destPath = harvestDir + filename;
-        if (photoBase64) {
-          await FileSystem.writeAsStringAsync(destPath, photoBase64, {
-            encoding: 'base64',
-          });
-        } else if (photoUri) {
-          await FileSystem.copyAsync({
-            from: photoUri,
-            to: destPath,
-          });
-        }
-
-        const savedInfo = await FileSystem.getInfoAsync(destPath);
-        if (!savedInfo.exists || (typeof savedInfo.size === 'number' && savedInfo.size <= 0)) {
-          throw new Error('Photo file is empty after saving');
-        }
-
-        localPhotoPath = destPath;
         console.log('Photo saved to local storage:', localPhotoPath);
       } catch (photoError) {
         console.error('Error saving photo to local storage:', photoError);
@@ -430,8 +546,8 @@ export default function InputPanenScreen() {
                  hasil_panen_bjd, bjr, buah_masak, buah_mentah, buah_mengkal,
                  overripe, abnormal, buah_busuk, tangkai_panjang, jangkos,
                  keterangan, status, created_by, nomor_panen, jumlah_jjg,
-                 foto_path, foto_mime_type, jumlah_brondolan_kg
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 foto_path, foto_mime_type, jumlah_brondolan_kg, sync_error
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          `, [
              formData.tanggal || '',
              formData.divisi_id || '',
@@ -452,12 +568,17 @@ export default function InputPanenScreen() {
              formData.keterangan || null,
              'pending',
              userId || '',
-             formData.nomor_panen || '',
+             (formData.nomor_panen || '').trim(),
              jjg || 0,
-             localPhotoPath,
-             localPhotoPath ? photoMimeType || 'image/jpeg' : null,
-             parseFloat(formData.jumlah_brondolan_kg) || 0
-         ]);
+            localPhotoPath,
+            localPhotoPath ? photoMimeType || 'image/jpeg' : null,
+            parseFloat(formData.jumlah_brondolan_kg) || 0,
+            remotePhotoUrl ? `imagekit-url:${remotePhotoUrl}` : null
+        ]);
+    }
+
+    if (localPhotoPath) {
+      photoRetainedRef.current = true;
     }
     
     setSuccessMessage(`${finalBlokIds.length} ${t('input.success.offlineSaved')}`);
@@ -465,24 +586,27 @@ export default function InputPanenScreen() {
   };
 
   const handleSubmit = async () => {
+    if (!isIsoDate(formData.tanggal)) {
+      Alert.alert(t('common.error'), t('input.error.invalidDate'));
+      return;
+    }
+
     if (!formData.divisi_id) {
       Alert.alert(t('common.error'), t('input.error.selectDivision'));
       return;
     }
-    
-    // Validate Blok Name and resolve to ID
-    if (!formData.blok_name) {
+
+    if (!formData.blok_id) {
       Alert.alert(t('common.error'), t('input.error.selectBlock'));
       return;
     }
-    
-    const selectedBlok = blokList.find(b => b.name === formData.blok_name);
+
+    const selectedBlok = blokList.find(b => b.id === formData.blok_id);
     if (!selectedBlok) {
       Alert.alert(t('common.error'), t('input.error.invalidBlock'));
       return;
     }
-    
-    // Set blok_ids for the loop
+
     const finalBlokIds = [selectedBlok.id];
 
     if (!formData.pemanen_id) {
@@ -493,12 +617,14 @@ export default function InputPanenScreen() {
       Alert.alert(t('common.error'), t('input.error.fillRotation'));
       return;
     }
-    if (!formData.hasil_panen_bjd) {
-      Alert.alert(t('common.error'), t('input.error.fillYield'));
+    const jjgCount = parseWholeNumber(formData.hasil_panen_bjd);
+    if (jjgCount == null || jjgCount <= 0) {
+      Alert.alert(t('common.error'), t('input.error.wholeBunches'));
       return;
     }
 
     setLoading(true);
+    let pendingRemoteUrl: string | null = null;
     console.log('Submitting harvest data...', formData);
 
     try {
@@ -520,51 +646,78 @@ export default function InputPanenScreen() {
         console.log('Connecting to database...');
         const db = await getDbClient();
         console.log('Database connected');
-        let uploadedPhotoId: string | null = null;
         let uploadedPhotoUrl: string | null = null;
 
         try {
-          const jjg = parseFloat(formData.hasil_panen_bjd) || 0;
+          const jjg = jjgCount;
           const bjr = parseInt(formData.bjr) || 0;
           const bjd = jjg * bjr; // Calculate total weight based on JJG * BJR
 
-          // Duplicate pre-check BEFORE uploading the photo so we never create orphan photos.
-          const { rows: existingRows } = await db.query(`
-            SELECT id FROM harvest_records
-            WHERE nomor_panen = $1 AND tanggal = $2 AND pemanen_id = $3 AND blok_id = $4
-              AND (tph_id = $5 OR (tph_id IS NULL AND $5 IS NULL))
-          `, [
-            formData.nomor_panen || '',
-            formData.tanggal || '',
-            formData.pemanen_id || '',
-            selectedBlok.id,
-            formData.tph_id || null,
-          ]);
+          const harvestNumber = (formData.nomor_panen || '').trim();
+          const brondolanKg = parseFloat(formData.jumlah_brondolan_kg) || 0;
+          const rotasi = parseInt(formData.rotasi) || 0;
+          const keterangan = formData.keterangan || '';
+          // An empty harvest number is not an identity. Only an exact repeat of the
+          // same yield counts as a duplicate, so a second real entry is still saved.
+          const { rows: existingRows } = await db.query(EXISTING_HARVEST_SQL, existingHarvestParams({
+            nomorPanen: harvestNumber,
+            tanggal: formData.tanggal || '',
+            pemanenId: formData.pemanen_id || '',
+            blokId: selectedBlok.id,
+            tphId: formData.tph_id || null,
+            jumlahJjg: jjg,
+            rotasi,
+            bjr,
+            hasilPanenBjd: bjd,
+            jumlahBrondolanKg: brondolanKg,
+            keterangan,
+          }));
 
           if (existingRows && existingRows.length > 0) {
+            const existing = existingRows[0];
+            if ((photoUri || photoBase64) && !existing.foto_url) {
+              setUploadingPhoto(true);
+              const photo = await uploadPhotoToStorage(db);
+              uploadedPhotoUrl = photo.url;
+              pendingRemoteUrl = photo.url;
+              const attached = await db.query(
+                `UPDATE harvest_records
+                 SET foto_url = $1
+                 WHERE id = $2 AND (foto_url IS NULL OR foto_url = '')
+                 RETURNING id`,
+                [uploadedPhotoUrl, existing.id]
+              );
+              setUploadingPhoto(false);
+              if (!attached.rows?.length) {
+                throw new Error(t('input.error.uploadPhoto'));
+              }
+              photoRetainedRef.current = true;
+              if (isStoredHarvestPhoto(photoUri)) {
+                FileSystem.deleteAsync(photoUri as string, { idempotent: true }).catch((deleteError) => {
+                  console.warn('Failed to delete local photo after attaching it:', deleteError);
+                });
+              }
+              setSuccessMessage(t('input.success.photoAttached'));
+              setShowSuccessModal(true);
+              return;
+            }
+
             console.log('Harvest record already exists, skipping insert to avoid duplicate');
             setSuccessMessage(t('input.success.alreadySaved'));
             setShowSuccessModal(true);
             return;
           }
 
-          if (photoUri || photoBase64) {
-            setUploadingPhoto(true);
-            const photo = await uploadPhotoToStorage(db);
-            uploadedPhotoId = photo.id;
-            uploadedPhotoUrl = photo.url;
-            setUploadingPhoto(false);
-          }
-
           await db.query('BEGIN');
 
           const totalRecords = finalBlokIds.length;
           let insertedCount = 0;
+          const insertedIds: string[] = [];
 
           console.log(`Preparing to insert ${totalRecords} records...`);
 
           for (const blokId of finalBlokIds) {
-             await db.query(`
+             const inserted = await db.query(`
                INSERT INTO harvest_records (
                   tanggal, divisi_id, blok_id, pemanen_id, tph_id, rotasi,
                   hasil_panen_bjd, bjr, buah_masak, buah_mentah, buah_mengkal,
@@ -575,13 +728,14 @@ export default function InputPanenScreen() {
                   $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
                   $22, $23
                )
+               RETURNING id
              `, [
                formData.tanggal || '',
                formData.divisi_id || '', 
                blokId || '',
                formData.pemanen_id || '',
                formData.tph_id || null,
-               parseInt(formData.rotasi) || 0,
+               rotasi,
                bjd || 0, 
                bjr || 0,
                parseInt(formData.buah_masak) || 0,
@@ -595,16 +749,49 @@ export default function InputPanenScreen() {
                formData.keterangan || null,
                'submitted',
                userId || '',
-               formData.nomor_panen || '',
+               harvestNumber,
                jjg || 0, 
-               uploadedPhotoUrl || null,
-               parseFloat(formData.jumlah_brondolan_kg) || 0
+               null,
+               brondolanKg
              ]);
+             if (inserted.rows?.[0]?.id) {
+               insertedIds.push(inserted.rows[0].id);
+             }
              insertedCount++;
           }
           
           await db.query('COMMIT');
           console.log(`Successfully inserted ${insertedCount} records`);
+
+          if ((photoUri || photoBase64) && insertedIds.length > 0) {
+            setUploadingPhoto(true);
+            const photo = await uploadPhotoToStorage(db);
+            uploadedPhotoUrl = photo.url;
+            pendingRemoteUrl = photo.url;
+            let savedCount = 0;
+            for (const id of insertedIds) {
+              const savedPhoto = await db.query(
+                `UPDATE harvest_records
+                 SET foto_url = $1
+                 WHERE id = $2
+                   AND (foto_url IS NULL OR foto_url = '')
+                 RETURNING id`,
+                [uploadedPhotoUrl, id]
+              );
+              savedCount += savedPhoto.rows?.length || 0;
+            }
+            setUploadingPhoto(false);
+            if (!savedCount) {
+              throw new Error(t('input.error.uploadPhoto'));
+            }
+          }
+
+          photoRetainedRef.current = true;
+          if (isStoredHarvestPhoto(photoUri)) {
+            FileSystem.deleteAsync(photoUri as string, { idempotent: true }).catch((deleteError) => {
+              console.warn('Failed to delete local photo after online save:', deleteError);
+            });
+          }
 
           setSuccessMessage(t('input.success.saveSuccess', { count: insertedCount }));
           setShowSuccessModal(true);
@@ -615,14 +802,6 @@ export default function InputPanenScreen() {
             await db.query('ROLLBACK');
           } catch {
             // Transaction may not have started; ignore.
-          }
-          // Best-effort cleanup of an orphan photo when the record insert fails.
-          if (uploadedPhotoId) {
-            try {
-              await db.query('DELETE FROM harvest_photos WHERE id = $1', [uploadedPhotoId]);
-            } catch (cleanupError) {
-              console.warn('Failed to clean up orphan photo:', cleanupError);
-            }
           }
           throw onlineError;
         } finally {
@@ -635,7 +814,7 @@ export default function InputPanenScreen() {
       } catch (onlineError: any) {
         console.error('Online saving failed, falling back to offline queue:', onlineError);
         // Automatically switch to offline if online fails
-        await saveToOfflineQueue(finalBlokIds, userId);
+        await saveToOfflineQueue(finalBlokIds, userId, pendingRemoteUrl);
       }
 
     } catch (error: any) {
@@ -651,34 +830,91 @@ export default function InputPanenScreen() {
     setFormData((prev) => ({ ...prev, [field]: value }));
   };
 
+  const forgetStoredPhoto = (path: string | null) => {
+    if (!isStoredHarvestPhoto(path) || !path) return;
+    FileSystem.deleteAsync(path, { idempotent: true }).catch((error) => {
+      console.warn('Failed to delete replaced harvest photo:', error);
+    });
+  };
+
+  const releaseUnsavedPhoto = () => {
+    if (photoRetainedRef.current) return;
+    forgetStoredPhoto(photoUriRef.current);
+    photoUriRef.current = null;
+  };
+
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('beforeRemove', () => {
+      if (photoRetainedRef.current) return;
+      const path = photoUriRef.current;
+      if (!isStoredHarvestPhoto(path) || !path) return;
+      FileSystem.deleteAsync(path, { idempotent: true }).catch((error) => {
+        console.warn('Failed to delete unsaved harvest photo:', error);
+      });
+      photoUriRef.current = null;
+    });
+    return unsubscribe;
+  }, [navigation]);
+
+  const acceptPickedAsset = async (asset: ImagePicker.ImagePickerAsset) => {
+    try {
+      const stored = await persistPickedPhoto(asset);
+      const previous = photoUri;
+      photoRetainedRef.current = false;
+      photoUriRef.current = stored.path;
+      setPhotoUri(stored.path);
+      setPhotoBase64(stored.persisted ? null : asset.base64 || null);
+      setPhotoMimeType(stored.mimeType);
+      if (previous && previous !== stored.path) {
+        forgetStoredPhoto(previous);
+      }
+    } catch (error) {
+      console.error('Error persisting picked photo:', error);
+      Alert.alert(t('input.error.title'), t('input.error.photoSaveFailed'));
+    }
+  };
+
   const handlePickImage = () => {
-    handleTakeImage();
+    Alert.alert(t('input.label.pickSource'), undefined, [
+      { text: t('input.button.camera'), onPress: () => { void handleTakeImage(); } },
+      { text: t('input.button.gallery'), onPress: () => { void handleLaunchLibrary(); } },
+      { text: t('input.button.cancel'), style: 'cancel' },
+    ]);
   };
 
   const handleLaunchLibrary = async () => {
     try {
-      const permissionResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (permissionResult.granted === false) {
-        Alert.alert(t('common.error'), t('input.error.pickImage'));
-        return;
+      // Android 13+ opens the system photo picker, which works without storage
+      // permission. Blocking on a denied READ_MEDIA grant made gallery fail on
+      // devices that would otherwise pick a photo successfully.
+      const androidApi = typeof Platform.Version === 'number' ? Platform.Version : 0;
+      const usesSystemPicker = Platform.OS === 'android' && androidApi >= 33;
+      if (!usesSystemPicker) {
+        const permissionResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        const limited = (permissionResult as { accessPrivileges?: string }).accessPrivileges === 'limited';
+        if (!permissionResult.granted && !limited) {
+          Alert.alert(t('input.error.title'), t('input.error.galleryPermissionRequired'), [
+            { text: t('input.button.cancel'), style: 'cancel' },
+            { text: t('input.button.camera'), onPress: () => { void handleTakeImage(); } },
+          ]);
+          return;
+        }
       }
 
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: true,
-        aspect: [4, 3],
-        quality: 0.5,
-        base64: true,
-      });
-
-      if (!result.canceled) {
-        setPhotoUri(result.assets[0].uri);
-        setPhotoBase64(result.assets[0].base64 || null);
-        setPhotoMimeType(inferPhotoMimeType(result.assets[0]));
+      const result = await launchPickerResilient(ImagePicker.launchImageLibraryAsync);
+      if (!result.canceled && result.assets[0]) {
+        await acceptPickedAsset(result.assets[0]);
       }
     } catch (error) {
       console.error('Error picking image:', error);
-      Alert.alert(t('common.error'), t('input.error.pickImage'));
+      if (isPermissionError(error)) {
+        Alert.alert(t('input.error.title'), t('input.error.galleryPermissionRequired'));
+        return;
+      }
+      Alert.alert(t('input.error.title'), t('input.error.pickImage'), [
+        { text: t('input.button.cancel'), style: 'cancel' },
+        { text: t('input.button.camera'), onPress: () => { void handleTakeImage(); } },
+      ]);
     }
   };
 
@@ -686,30 +922,39 @@ export default function InputPanenScreen() {
     try {
       const permissionResult = await ImagePicker.requestCameraPermissionsAsync();
       if (permissionResult.granted === false) {
-        Alert.alert(t('input.error.cameraPermissionDenied'), t('input.error.cameraPermissionRequired'));
+        Alert.alert(t('input.error.title'), t('input.error.cameraPermissionRequired'), [
+          { text: t('input.button.cancel'), style: 'cancel' },
+          { text: t('input.button.gallery'), onPress: () => { void handleLaunchLibrary(); } },
+        ]);
         return;
       }
 
-      const result = await ImagePicker.launchCameraAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        allowsEditing: true,
-        aspect: [4, 3],
-        quality: 0.5,
-        base64: true,
-      });
-
-      if (!result.canceled) {
-        setPhotoUri(result.assets[0].uri);
-        setPhotoBase64(result.assets[0].base64 || null);
-        setPhotoMimeType(inferPhotoMimeType(result.assets[0]));
+      const result = await launchPickerResilient(ImagePicker.launchCameraAsync);
+      if (!result.canceled && result.assets[0]) {
+        await acceptPickedAsset(result.assets[0]);
       }
     } catch (error) {
       console.error('Error taking photo:', error);
-      Alert.alert(t('input.error.title'), t('input.error.takeImage'));
+      if (isPermissionError(error)) {
+        Alert.alert(t('input.error.title'), t('input.error.cameraPermissionRequired'), [
+          { text: t('input.button.cancel'), style: 'cancel' },
+          { text: t('input.button.gallery'), onPress: () => { void handleLaunchLibrary(); } },
+        ]);
+        return;
+      }
+      const message = isCameraAppMissing(error)
+        ? t('input.error.cameraUnavailable')
+        : t('input.error.takeImage');
+      Alert.alert(t('input.error.title'), message, [
+        { text: t('input.button.cancel'), style: 'cancel' },
+        { text: t('input.button.gallery'), onPress: () => { void handleLaunchLibrary(); } },
+      ]);
     }
   };
 
   const handleBack = () => {
+    releaseUnsavedPhoto();
+    photoRetainedRef.current = true;
     if (navigation.canGoBack()) {
       router.back();
     } else {
@@ -718,40 +963,30 @@ export default function InputPanenScreen() {
   };
 
   const handleRemovePhoto = () => {
+    photoRetainedRef.current = false;
+    forgetStoredPhoto(photoUri);
+    photoUriRef.current = null;
     setPhotoUri(null);
     setPhotoBase64(null);
     setPhotoMimeType(null);
   };
 
-  const uploadPhotoToStorage = async (
-    db: any
-  ): Promise<{ id: string; url: string }> => {
-    let base64 = photoBase64;
-    if (!base64 && photoUri) {
-      // Fallback: read the picked file directly when the picker did not return base64.
-      base64 = await FileSystem.readAsStringAsync(photoUri, { encoding: 'base64' });
-    }
-    if (!base64) {
+  const uploadPhotoToStorage = async (db: { query: (text: string, params?: unknown[]) => Promise<any> }): Promise<{ id: string; url: string }> => {
+    if (!photoUri && !photoBase64) {
       throw new Error(t('input.error.photoBase64Missing'));
     }
 
-    console.log('Uploading photo to Neon DB...');
-    const { rows } = await db.query(`
-      INSERT INTO harvest_photos (photo_data, mime_type)
-      VALUES ($1, $2)
-      RETURNING id
-    `, [base64, photoMimeType || 'image/jpeg']);
-
-    if (!rows || rows.length === 0) {
-      throw new Error(t('input.error.uploadPhoto'));
-    }
-
-    const photoId = rows[0].id;
-    console.log('Photo uploaded with ID:', photoId);
-    return { id: photoId, url: `db-photo://${photoId}` };
+    const photo = await uploadHarvestPhoto({
+      db,
+      uri: photoUri,
+      base64: photoBase64,
+      mimeType: photoMimeType,
+    });
+    return { id: photo.fileId, url: photo.url };
   };
 
   const handleModalClose = () => {
+    releaseUnsavedPhoto();
     setShowSuccessModal(false);
     if (navigation.canGoBack()) {
       router.back();
@@ -761,14 +996,19 @@ export default function InputPanenScreen() {
   };
 
   const handleModalNext = () => {
+    releaseUnsavedPhoto();
+    photoRetainedRef.current = false;
     setShowSuccessModal(false);
     setFormData(prev => ({
       ...prev,
-      blok_ids: [],
-      blok_name: '',
+      blok_id: '',
+      tahun_tanam: '',
+      tph_id: '',
       pemanen_id: '',
       nomor_panen: '',
       hasil_panen_bjd: '',
+      bjr: '',
+      jumlah_brondolan_kg: '',
       buah_masak: '',
       buah_mentah: '',
       buah_mengkal: '',
@@ -787,8 +1027,28 @@ export default function InputPanenScreen() {
     }, 100);
   };
 
+  const jjgPreview = parseWholeNumber(formData.hasil_panen_bjd);
+  const bjrPreview = parseInt(formData.bjr, 10) || 0;
+  const bjdPreview = jjgPreview == null ? null : jjgPreview * bjrPreview;
+  const blockItems = [...blokList]
+    .sort((a, b) => a.name.localeCompare(b.name, 'id'))
+    .map((blok) => ({
+      label: blok.tahun_tanam ? `${blok.name} · ${blok.tahun_tanam}` : blok.name,
+      value: blok.id,
+    }));
+  const tphItems = tphList
+    .filter((tph) => tph.blok_id === formData.blok_id)
+    .sort((a, b) => a.nomor_tph.localeCompare(b.nomor_tph, 'id', { numeric: true }))
+    .map((tph) => ({
+      label: tph.nomor_tph,
+      value: tph.id,
+    }));
+
   return (
-    <View style={styles.container}>
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
       <View style={styles.header}>
         <View style={styles.headerLeft}>
           <TouchableOpacity onPress={handleBack} style={styles.backButton}>
@@ -830,68 +1090,60 @@ export default function InputPanenScreen() {
             <Text style={styles.label}>
               {t('input.label.date')} <Text style={styles.required}>*</Text>
             </Text>
-            <TextInput
-              style={styles.input}
-              value={formData.tanggal}
-              onChangeText={(value) => updateField('tanggal', value)}
-              placeholder="YYYY-MM-DD"
-            />
+            <View style={styles.dateRow}>
+              <TextInput
+                style={[styles.input, styles.dateInput]}
+                value={formData.tanggal}
+                onChangeText={(value) => updateField('tanggal', value)}
+                placeholder="YYYY-MM-DD"
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <TouchableOpacity
+                style={styles.todayButton}
+                onPress={() => updateField('tanggal', toLocalIsoDate())}
+              >
+                <Text style={styles.todayButtonText}>{t('input.button.today')}</Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.fieldHint}>{t('input.hint.date')}</Text>
           </View>
 
           <View style={styles.inputGroup}>
-            <Text style={styles.label}>
-              {t('input.label.krani')}
-            </Text>
-            <TextInput
-              style={styles.input}
-              value={profile?.full_name || ''}
-              editable={false}
-              placeholder={t('input.label.krani')}
-            />
-          </View>
-
-          <View style={styles.row}>
-            <View style={[styles.inputGroup, styles.halfWidth]}>
-              <Dropdown
-                label={t('input.label.division')}
-                placeholder={t('input.placeholder.selectDivision')}
-                value={formData.divisi_id}
-                items={divisiList.map((divisi) => ({
-                  label: divisi.name,
-                  value: divisi.id,
-                }))}
-                onSelect={(value) => {
-                  // Clear existing data
-                  setGangList([]);
-                  setBlokList([]);
-                  setPemanenList([]);
-                  setTphList([]);
-                  updateField('divisi_id', value);
-                  activeDivisiRef.current = value;
-                  // Load data for selected divisi with forceOffline for immediate response
-                  loadDivisiData(value, { forceOffline: isOffline });
-                }}
-                required
-                searchable={divisiList.length > 5}
-              />
-            </View>
-
-            <View style={[styles.inputGroup, styles.halfWidth]}>
-              <Dropdown
-                label={t('input.label.plantingYear')}
-                placeholder={t('input.placeholder.selectYear')}
-                value={formData.tahun_tanam}
-                items={Array.from({ length: 2045 - 2008 + 1 }, (_, i) => 2045 - i).map(year => ({
-                  label: year.toString(),
-                  value: year.toString(),
-                }))}
-                onSelect={(value) => {
-                  updateField('tahun_tanam', value);
-                  updateField('blok_name', ''); // Reset blok when tahun tanam changes
-                }}
-              />
+            <Text style={styles.label}>{t('input.label.krani')}</Text>
+            <View style={styles.readOnlyField}>
+              <Text style={styles.readOnlyText}>{profile?.full_name || '-'}</Text>
             </View>
           </View>
+
+          <Dropdown
+            label={t('input.label.division')}
+            placeholder={t('input.placeholder.selectDivision')}
+            value={formData.divisi_id}
+            items={divisiList.map((divisi) => ({
+              label: divisi.name,
+              value: divisi.id,
+            }))}
+            onSelect={(value) => {
+              setGangList([]);
+              setBlokList([]);
+              setPemanenList([]);
+              setTphList([]);
+              setFormData((prev) => ({
+                ...prev,
+                divisi_id: value,
+                gang_id: '',
+                blok_id: '',
+                tahun_tanam: '',
+                pemanen_id: '',
+                tph_id: '',
+              }));
+              activeDivisiRef.current = value;
+              loadDivisiData(value, { forceOffline: isOffline });
+            }}
+            required
+            searchable={divisiList.length > 5}
+          />
         </View>
 
         <View style={styles.section}>
@@ -905,42 +1157,78 @@ export default function InputPanenScreen() {
               label: gang.name,
               value: gang.id,
             }))}
-            onSelect={(value) => updateField('gang_id', value)}
+            onSelect={(value) => {
+              setFormData((prev) => {
+                const current = pemanenList.find((pemanen) => pemanen.id === prev.pemanen_id);
+                const stillValid = !!current && current.gang_id === value;
+                return {
+                  ...prev,
+                  gang_id: value,
+                  pemanen_id: stillValid ? prev.pemanen_id : '',
+                };
+              });
+            }}
+            disabled={!formData.divisi_id}
+            emptyText={t('input.empty.selectDivision')}
             searchable={gangList.length > 5}
           />
 
-          <EditableDropdown
+          <Dropdown
             label={t('input.label.block')}
             placeholder={t('input.placeholder.selectBlock')}
-            value={formData.blok_name}
-            items={blokList
-              .filter(b => !formData.tahun_tanam || b.tahun_tanam?.toString() === formData.tahun_tanam)
-              .map((blok) => ({
-                label: blok.name,
-                value: blok.name,
-              }))}
-            onChangeText={(value) => {
-              updateField('blok_name', value);
-              const selectedBlok = blokList.find(b => b.name === value);
-              if (selectedBlok && selectedBlok.tahun_tanam) {
-                updateField('tahun_tanam', selectedBlok.tahun_tanam.toString());
-              }
+            value={formData.blok_id}
+            items={blockItems}
+            onSelect={(value) => {
+              const selected = blokList.find((blok) => blok.id === value);
+              setFormData((prev) => {
+                const tphStillValid = tphList.some(
+                  (tph) => tph.id === prev.tph_id && tph.blok_id === value
+                );
+                return {
+                  ...prev,
+                  blok_id: value,
+                  tahun_tanam: selected?.tahun_tanam ? String(selected.tahun_tanam) : '',
+                  tph_id: tphStillValid ? prev.tph_id : '',
+                };
+              });
             }}
             required
-            searchable={blokList.length > 5}
+            searchable
+            disabled={!formData.divisi_id}
+            emptyText={t('input.empty.selectDivision')}
           />
 
-          <EditableDropdown
-            label={t('input.label.tphNumber')}
-            placeholder={t('input.placeholder.typeOrSelect')}
-            value={formData.nomor_panen}
-            items={tphList.map((tph) => ({
-              label: tph.nomor_tph,
-              value: tph.nomor_tph,
-            }))}
-            onChangeText={(value) => updateField('nomor_panen', value)}
-            keyboardType="number-pad"
+          <View style={styles.inputGroup}>
+            <Text style={styles.label}>{t('input.label.plantingYear')}</Text>
+            <View style={styles.readOnlyField}>
+              <Text style={formData.tahun_tanam ? styles.readOnlyText : styles.readOnlyPlaceholder}>
+                {formData.tahun_tanam || '-'}
+              </Text>
+            </View>
+            <Text style={styles.fieldHint}>{t('input.hint.plantingYear')}</Text>
+          </View>
+
+          <Dropdown
+            label={t('input.label.tph')}
+            placeholder={t('input.placeholder.selectTPH')}
+            value={formData.tph_id}
+            items={tphItems}
+            onSelect={(value) => updateField('tph_id', value)}
+            disabled={!formData.blok_id}
+            emptyText={formData.blok_id ? t('dropdown.noData') : t('input.empty.selectBlock')}
+            searchable={tphItems.length > 5}
           />
+
+          <View style={styles.inputGroup}>
+            <Text style={styles.label}>{t('input.label.harvestNum')}</Text>
+            <TextInput
+              style={styles.input}
+              value={formData.nomor_panen}
+              onChangeText={(value) => updateField('nomor_panen', value)}
+              placeholder={t('input.placeholder.enterHarvestNum')}
+              keyboardType="number-pad"
+            />
+          </View>
         </View>
 
         <View style={styles.section}>
@@ -959,6 +1247,8 @@ export default function InputPanenScreen() {
             onSelect={(value) => updateField('pemanen_id', value)}
             required
             searchable
+            disabled={!formData.divisi_id}
+            emptyText={t('input.empty.selectDivision')}
           />
 
           <View style={styles.inputGroup}>
@@ -980,16 +1270,31 @@ export default function InputPanenScreen() {
 
           <View style={styles.row}>
             <View style={[styles.inputGroup, styles.halfWidth]}>
-              <Text style={styles.label}>{t('input.label.yieldJjg')}</Text>
+              <Text style={styles.label}>
+                {t('input.label.yieldJjg')} <Text style={styles.required}>*</Text>
+              </Text>
               <TextInput
                 style={styles.input}
                 value={formData.hasil_panen_bjd}
                 onChangeText={(value) => updateField('hasil_panen_bjd', value)}
                 placeholder="0"
-                keyboardType="decimal-pad"
+                keyboardType="number-pad"
               />
             </View>
 
+            <View style={[styles.inputGroup, styles.halfWidth]}>
+              <Text style={styles.label}>{t('input.label.bjr')}</Text>
+              <TextInput
+                style={styles.input}
+                value={formData.bjr}
+                onChangeText={(value) => updateField('bjr', value)}
+                placeholder="0"
+                keyboardType="number-pad"
+              />
+            </View>
+          </View>
+
+          <View style={styles.row}>
             <View style={[styles.inputGroup, styles.halfWidth]}>
               <Text style={styles.label}>{t('input.label.looseFruit')}</Text>
               <TextInput
@@ -1000,7 +1305,15 @@ export default function InputPanenScreen() {
                 keyboardType="decimal-pad"
               />
             </View>
+
+            <View style={[styles.inputGroup, styles.halfWidth]}>
+              <Text style={styles.label}>{t('input.label.yieldBjd')}</Text>
+              <View style={styles.readOnlyField}>
+                <Text style={styles.readOnlyText}>{bjdPreview == null ? '-' : String(bjdPreview)}</Text>
+              </View>
+            </View>
           </View>
+          <Text style={styles.fieldHint}>{t('input.hint.bjd')}</Text>
         </View>
 
         <View style={styles.section}>
@@ -1127,7 +1440,7 @@ export default function InputPanenScreen() {
                       {getFormattedDate(formData.tanggal)}
                     </Text>
                     <Text style={styles.previewTimestampText}>
-                      {t('input.label.tph')}: {formData.nomor_panen || '-'}
+                      {t('input.label.tph')}: {tphList.find((tph) => tph.id === formData.tph_id)?.nomor_tph || '-'}
                     </Text>
                   </View>
                 </View>
@@ -1164,6 +1477,10 @@ export default function InputPanenScreen() {
           </View>
         </View>
 
+        <View style={{ height: 16 }} />
+      </ScrollView>
+
+      <View style={styles.footer}>
         <TouchableOpacity
           style={[styles.submitButton, loading && styles.submitButtonDisabled]}
           onPress={handleSubmit}
@@ -1178,9 +1495,7 @@ export default function InputPanenScreen() {
             </>
           )}
         </TouchableOpacity>
-
-        <View style={{ height: 32 }} />
-      </ScrollView>
+      </View>
 
       {(loading || uploadingPhoto) && (
         <View style={styles.loadingOverlay}>
@@ -1225,7 +1540,7 @@ export default function InputPanenScreen() {
           </View>
         </View>
       </Modal>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -1335,6 +1650,58 @@ const styles = StyleSheet.create({
   fullWidth: {
     flex: 1,
   },
+  dateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  dateInput: {
+    flex: 1,
+  },
+  todayButton: {
+    backgroundColor: '#e8f5e9',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  todayButtonText: {
+    color: '#2d5016',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  readOnlyField: {
+    backgroundColor: '#f0f0f0',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    minHeight: 48,
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+  },
+  readOnlyText: {
+    fontSize: 14,
+    color: '#333',
+  },
+  readOnlyPlaceholder: {
+    fontSize: 14,
+    color: '#999',
+  },
+  fieldHint: {
+    fontSize: 12,
+    color: '#666',
+    marginTop: 6,
+    lineHeight: 18,
+  },
+  footer: {
+    backgroundColor: '#fff',
+    borderTopWidth: 1,
+    borderTopColor: '#e0e0e0',
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 16,
+  },
   submitButton: {
     backgroundColor: '#2d5016',
     flexDirection: 'row',
@@ -1342,7 +1709,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 16,
     borderRadius: 12,
-    margin: 16,
     gap: 8,
   },
   submitButtonDisabled: {

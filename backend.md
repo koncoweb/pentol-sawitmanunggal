@@ -22,7 +22,8 @@
 
 ### Upsync Queue
 - SQLite queue → Neon saat online.
-- Foto diproses dulu ke `harvest_photos`, lalu transaksi panen diinsert.
+- Foto baru diunggah ke ImageKit, lalu URL-nya disimpan di `harvest_records.foto_url`. `harvest_photos` hanya untuk foto lama `db-photo://`.
+- Private key ImageKit ada di `app_secrets`. Aplikasi hanya memegang public key. Tanda tangan upload dihasilkan fungsi `imagekit_upload_signature`.
 - Status queue diperbarui jadi `synced` atau `error`.
 
 ## Prinsip Operasional

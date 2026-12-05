@@ -3,6 +3,8 @@ import { getLocalDb, runCommand, runQuery } from './db';
 import { HarvestRecordQueueItem } from './types';
 import NetInfo from '@react-native-community/netinfo';
 import * as FileSystem from 'expo-file-system/legacy';
+import { uploadHarvestPhoto } from '../imagekit';
+import { EXISTING_HARVEST_SQL, existingHarvestParams } from '../harvest-match';
 
 let masterSyncPromise: Promise<void> | null = null;
 let queueSyncPromise: Promise<void> | null = null;
@@ -350,35 +352,60 @@ export const syncMasterData = async () => {
   await masterSyncPromise;
 };
 
-const readPhotoAsBase64 = async (path: string) => {
-  const fileInfo = await FileSystem.getInfoAsync(path);
-  if (!fileInfo.exists) {
-    throw new Error(`Photo file missing: ${path}`);
-  }
-  const base64 = await FileSystem.readAsStringAsync(path, { encoding: 'base64' });
-  if (!base64) {
-    throw new Error(`Photo file is empty: ${path}`);
-  }
-  return base64;
+const rememberedImageKitUrl = (syncError?: string | null) => {
+  const match = syncError?.match(/^imagekit-url:(\S+)/);
+  return match?.[1] || null;
 };
 
 const uploadQueuePhoto = async (
-  client: any,
+  client: { query: (text: string, params?: unknown[]) => Promise<unknown> },
   path: string,
   mimeType?: string | null
 ): Promise<{ id: string; url: string }> => {
-  const base64 = await readPhotoAsBase64(path);
-  const { rows } = await client.query(`
-    INSERT INTO harvest_photos (photo_data, mime_type)
-    VALUES ($1, $2)
-    RETURNING id
-  `, [base64, mimeType || 'image/jpeg']);
-
-  if (!rows || rows.length === 0) {
-    throw new Error('Failed to get photo ID after upload');
+  const fileInfo = await FileSystem.getInfoAsync(path);
+  if (!fileInfo.exists || (typeof fileInfo.size === 'number' && fileInfo.size <= 0)) {
+    throw new Error(`Photo file missing: ${path}`);
   }
 
-  return { id: rows[0].id, url: `db-photo://${rows[0].id}` };
+  const photo = await uploadHarvestPhoto({
+    db: client,
+    uri: path,
+    mimeType,
+  });
+  return { id: photo.fileId, url: photo.url };
+};
+
+const rememberUploadedUrl = async (localId: number | undefined, url: string) => {
+  if (localId == null) return;
+  await runCommand(
+    "UPDATE harvest_records_queue SET sync_error = ? WHERE local_id = ?",
+    [`imagekit-url:${url}`, localId]
+  );
+};
+
+const ensureUploadedUrl = async (
+  client: { query: (text: string, params?: unknown[]) => Promise<unknown> },
+  item: HarvestRecordQueueItem,
+  uploadedUrl: string | null
+) => {
+  if (uploadedUrl) return uploadedUrl;
+  if (!item.foto_path) return null;
+  const photo = await uploadQueuePhoto(client, item.foto_path, item.foto_mime_type);
+  await rememberUploadedUrl(item.local_id, photo.url);
+  return photo.url;
+};
+
+const savePhotoUrl = async (
+  client: { query: (text: string, params?: unknown[]) => Promise<unknown> },
+  recordId: string,
+  photoUrl: string
+) => {
+  await client.query(
+    `UPDATE harvest_records
+     SET foto_url = $1
+     WHERE id = $2 AND (foto_url IS NULL OR foto_url = '')`,
+    [photoUrl, recordId]
+  );
 };
 
 const deleteLocalPhotoQuietly = async (path?: string | null) => {
@@ -443,40 +470,30 @@ export const syncHarvestQueue = async () => {
     try {
       neonClient = await getDbClient();
       for (const item of pendingItems) {
+        let uploadedUrl = rememberedImageKitUrl(item.sync_error);
         try {
-          let photoId: string | null = null;
-          let photoUrl: string | null = null;
-
-          // Check for an existing record BEFORE uploading the photo so retries
-          // do not create duplicate photo rows and records.
-          const { rows: existing } = await neonClient.query(`
-            SELECT id, foto_url FROM harvest_records
-            WHERE nomor_panen = $1 AND tanggal = $2 AND pemanen_id = $3 AND blok_id = $4
-              AND (tph_id = $5 OR (tph_id IS NULL AND $5 IS NULL))
-            LIMIT 1
-          `, [
-            item.nomor_panen || '',
-            item.tanggal,
-            item.pemanen_id,
-            item.blok_id,
-            item.tph_id || null,
-          ]);
+          const harvestNumber = String(item.nomor_panen || '').trim();
+          const { rows: existing } = await neonClient.query(EXISTING_HARVEST_SQL, existingHarvestParams({
+            nomorPanen: harvestNumber,
+            tanggal: item.tanggal,
+            pemanenId: item.pemanen_id,
+            blokId: item.blok_id,
+            tphId: item.tph_id || null,
+            jumlahJjg: Number(item.jumlah_jjg) || 0,
+            rotasi: Number(item.rotasi) || 0,
+            bjr: Number(item.bjr) || 0,
+            hasilPanenBjd: Number(item.hasil_panen_bjd) || 0,
+            jumlahBrondolanKg: Number(item.jumlah_brondolan_kg) || 0,
+            keterangan: item.keterangan || '',
+          }));
 
           if (existing.length > 0) {
             const existingRecord = existing[0];
-
-            // If the server record was saved without a photo but we still have
-            // the local file, attach it so the photo is not lost.
-            if (item.foto_path && !existingRecord.foto_url) {
-              const photo = await uploadQueuePhoto(
-                neonClient,
-                item.foto_path,
-                item.foto_mime_type
-              );
-              await neonClient.query(
-                'UPDATE harvest_records SET foto_url = $1 WHERE id = $2',
-                [photo.url, existingRecord.id]
-              );
+            if ((item.foto_path || uploadedUrl) && !existingRecord.foto_url) {
+              uploadedUrl = await ensureUploadedUrl(neonClient, item, uploadedUrl);
+              if (uploadedUrl) {
+                await savePhotoUrl(neonClient, existingRecord.id, uploadedUrl);
+              }
               console.log(`Attached photo to existing record ${item.nomor_panen}`);
             }
 
@@ -485,80 +502,60 @@ export const syncHarvestQueue = async () => {
             continue;
           }
 
-          // Upload the photo only after confirming the record does not exist yet.
-          if (item.foto_path) {
-            try {
-              const photo = await uploadQueuePhoto(
-                neonClient,
-                item.foto_path,
-                item.foto_mime_type
-              );
-              photoId = photo.id;
-              photoUrl = photo.url;
-            } catch (photoError: any) {
-              console.error('Error uploading photo during sync:', photoError);
-              // Keep the item in the error state so the photo is retried later
-              // instead of being silently dropped.
-              throw new Error(`Photo upload failed: ${photoError.message}`);
-            }
-          }
+          const inserted = await neonClient.query(`
+            INSERT INTO harvest_records (
+              tanggal, divisi_id, blok_id, pemanen_id, tph_id, rotasi,
+              hasil_panen_bjd, bjr, buah_masak, buah_mentah, buah_mengkal,
+              overripe, abnormal, buah_busuk, tangkai_panjang, jangkos,
+              keterangan, status, created_by, nomor_panen, jumlah_jjg,
+              foto_url, jumlah_brondolan_kg
+            ) VALUES (
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
+              $22, $23
+            )
+            RETURNING id
+          `, [
+            item.tanggal,
+            item.divisi_id,
+            item.blok_id,
+            item.pemanen_id,
+            item.tph_id || null,
+            item.rotasi,
+            item.hasil_panen_bjd,
+            item.bjr,
+            item.buah_masak,
+            item.buah_mentah,
+            item.buah_mengkal,
+            item.overripe,
+            item.abnormal,
+            item.buah_busuk,
+            item.tangkai_panjang,
+            item.jangkos,
+            item.keterangan || null,
+            'submitted',
+            item.created_by,
+            harvestNumber,
+            item.jumlah_jjg,
+            null,
+            item.jumlah_brondolan_kg
+          ]);
 
-          // Insert into harvest_records
-          try {
-            await neonClient.query(`
-              INSERT INTO harvest_records (
-                tanggal, divisi_id, blok_id, pemanen_id, tph_id, rotasi,
-                hasil_panen_bjd, bjr, buah_masak, buah_mentah, buah_mengkal,
-                overripe, abnormal, buah_busuk, tangkai_panjang, jangkos,
-                keterangan, status, created_by, nomor_panen, jumlah_jjg,
-                foto_url, jumlah_brondolan_kg
-              ) VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21,
-                $22, $23
-              )
-            `, [
-              item.tanggal,
-              item.divisi_id,
-              item.blok_id,
-              item.pemanen_id,
-              item.tph_id || null,
-              item.rotasi,
-              item.hasil_panen_bjd,
-              item.bjr,
-              item.buah_masak,
-              item.buah_mentah,
-              item.buah_mengkal,
-              item.overripe,
-              item.abnormal,
-              item.buah_busuk,
-              item.tangkai_panjang,
-              item.jangkos,
-              item.keterangan || null,
-              'submitted', // When synced, it becomes submitted
-              item.created_by,
-              item.nomor_panen,
-              item.jumlah_jjg,
-              photoUrl,
-              item.jumlah_brondolan_kg
-            ]);
-          } catch (insertError) {
-            // Best-effort cleanup of the orphan photo before retrying later.
-            if (photoId) {
-              try {
-                await neonClient.query('DELETE FROM harvest_photos WHERE id = $1', [photoId]);
-              } catch (cleanupError) {
-                console.warn('Failed to clean up orphan photo after insert error:', cleanupError);
-              }
+          if ((item.foto_path || uploadedUrl) && inserted.rows?.[0]?.id) {
+            uploadedUrl = await ensureUploadedUrl(neonClient, item, uploadedUrl);
+            if (uploadedUrl) {
+              await savePhotoUrl(neonClient, inserted.rows[0].id, uploadedUrl);
             }
-            throw insertError;
           }
 
           await markQueueItemSynced(item);
         } catch (recordError: any) {
           console.error('Error syncing record:', recordError);
+          const detail = uploadedUrl
+            ? `imagekit-url:${uploadedUrl}\n${recordError.message || 'Unknown sync error'}`
+            : (recordError.message || 'Unknown sync error');
           await runCommand(
             "UPDATE harvest_records_queue SET status = 'error', sync_error = ? WHERE local_id = ?",
-            [recordError.message || 'Unknown sync error', item.local_id]
+            [detail, item.local_id]
           );
         }
       }

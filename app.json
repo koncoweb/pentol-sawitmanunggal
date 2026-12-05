@@ -2,7 +2,7 @@
   "expo": {
     "name": "PENTOL - Pencatatan Online",
     "slug": "pentol-harvest-management",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "splash": {
@@ -14,7 +14,11 @@
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "PENTOL membutuhkan kamera untuk memfoto hasil panen.",
+        "NSPhotoLibraryUsageDescription": "PENTOL membutuhkan akses galeri untuk melampirkan foto hasil panen."
+      }
     },
     "android": {
       "package": "com.sawitmanunggal.pentol",
@@ -46,6 +50,14 @@
       "expo-web-browser",
       "expo-sqlite",
       "expo-localization",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "PENTOL membutuhkan akses galeri untuk melampirkan foto hasil panen.",
+          "cameraPermission": "PENTOL membutuhkan kamera untuk memfoto hasil panen.",
+          "microphonePermission": false
+        }
+      ],
       [
         "expo-build-properties",
         {
@@ -115,6 +127,7 @@
     "extra": {
       "router": {},
       "neonAuthUrl": "https://ep-morning-shadow-a1p4v4nw.neonauth.ap-southeast-1.aws.neon.tech/neondb/auth",
+      "imageKitUrlEndpoint": "https://ik.imagekit.io/darlingapp/pentolsawitmanunggal",
       "eas": {
         "projectId": "79e9f14f-8c9a-4111-b59c-a607cc8c8d88"
       }
